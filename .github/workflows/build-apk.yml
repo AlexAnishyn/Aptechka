@@ -25,14 +25,14 @@ jobs:
           java-version: '21'
 
       - name: Install dependencies
-        run: npm ci || npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build web bundle
         run: npm run build
 
       - name: Generate Android project with Capacitor
         run: |
-          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap add android
           node --input-type=commonjs -e '
             const fs = require("fs");
@@ -58,7 +58,10 @@ jobs:
 
       - name: Build installable Android APK
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          if [ -n "$ANDROID_HOME" ]; then
+            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
