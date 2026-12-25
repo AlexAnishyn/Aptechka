@@ -1,0 +1,6 @@
+{
+  "name": "Аптечка",
+  "description": "Умный помощник по контролю приёма лекарств, учёту домашней аптечки, распознаванию рецептов и ведению дневника здоровья с режимом для пожилых.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

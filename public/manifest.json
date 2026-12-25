@@ -1,0 +1,11 @@
+{
+  "name": "Аптечка — Умный помощник по лекарствам",
+  "short_name": "Аптечка",
+  "description": "Контроль приёма лекарств, домашняя аптечка, распознавание рецептов и дневник здоровья",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#2E7D5B",
+  "lang": "ru",
+  "orientation": "portrait-primary"
+}

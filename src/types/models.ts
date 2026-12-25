@@ -1,0 +1,200 @@
+export type PillFormType =
+  | 'tablet_round'
+  | 'tablet_oval'
+  | 'capsule'
+  | 'effervescent'
+  | 'drops'
+  | 'syrup'
+  | 'spray'
+  | 'ointment'
+  | 'inhaler'
+  | 'sachet'
+  | 'ampoule'
+  | 'patch';
+
+export type MealRelation = 'before_meal' | 'with_meal' | 'after_meal' | 'anytime';
+
+export type IntakeStatus = 'pending' | 'taken' | 'skipped' | 'snoozed';
+
+export type DayPeriod = 'morning' | 'day' | 'evening' | 'night';
+
+export type DiaryEntryType = 'bp' | 'temp' | 'sugar' | 'symptom';
+
+export interface SimpleGuide {
+  purpose: string;
+  with_food: string;
+  avoid: string;
+  see_doctor: string;
+}
+
+export interface Medication {
+  id: string;
+  name: string;
+  inn: string;
+  dosage: string;
+  form_type: PillFormType;
+  color_primary: string;
+  color_secondary?: string;
+  has_score_line: boolean;
+  quantity_current: number;
+  quantity_total: number;
+  unit: string;
+  expiry_date: string; // YYYY-MM-DD
+  barcode?: string;
+  photo_path?: string;
+  indications: string;
+  simple_guide: SimpleGuide;
+  storage_notes?: string;
+  created_at: string;
+}
+
+export interface Course {
+  id: string;
+  medication_id: string;
+  prescription_id?: string;
+  dose_amount: number;
+  dose_text: string;
+  meal_relation: MealRelation;
+  times: string[]; // e.g. ["08:00", "20:00"]
+  days_of_week: number[]; // 1..7 (Mon..Sun)
+  start_date: string; // YYYY-MM-DD
+  end_date?: string; // YYYY-MM-DD or undefined for ongoing
+  is_critical: boolean;
+  is_active: boolean;
+}
+
+export interface IntakeLog {
+  id: string;
+  course_id: string;
+  medication_id: string;
+  scheduled_at: string; // ISO date-time or YYYY-MM-DDTHH:mm
+  taken_at?: string;
+  status: IntakeStatus;
+  snoozed_until?: string;
+  note?: string;
+}
+
+export interface Prescription {
+  id: string;
+  title: string;
+  doctor_info: string;
+  date_issued: string;
+  image_path: string;
+  raw_ai_json?: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface HealthDiaryEntry {
+  id: string;
+  type: DiaryEntryType;
+  value_primary: number;
+  value_secondary?: number;
+  pulse?: number;
+  note: string;
+  recorded_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  has_warning: boolean;
+  is_emergency?: boolean;
+  created_at: string;
+}
+
+export interface UserProfile {
+  name: string;
+  birth_year: number | null;
+  chronic_conditions: string;
+  allergies: string;
+}
+
+export interface CareSettings {
+  contact_name: string;
+  contact_phone: string;
+  auto_alert_enabled: boolean;
+  missed_minutes_threshold: number;
+  telegram_bot_token: string;
+  telegram_chat_id: string;
+}
+
+export interface AppSettings {
+  senior_mode: boolean;
+  voice_readout: boolean;
+  fullscreen_alarm_override: boolean;
+  low_stock_threshold: number;
+  expiry_warning_days: number;
+  demo_mode: boolean;
+  onboarding_completed: boolean;
+  care: CareSettings;
+}
+
+export interface BoxScanItem {
+  name: string;
+  inn: string;
+  dosage: string;
+  form_type: PillFormType;
+  suggested_color: string;
+  quantity_in_pack: number;
+  unit: string;
+  expiry_date?: string | null;
+  indications: string;
+  simple_guide: SimpleGuide;
+  confidence: number;
+}
+
+export interface PrescribedItemDraft {
+  name: string;
+  inn: string;
+  dosage: string;
+  dose_text: string;
+  times_per_day: number;
+  suggested_times: string[];
+  meal_relation: MealRelation;
+  duration_days: number;
+  confidence: number;
+  uncertainty_note?: string;
+}
+
+export interface PrescriptionScanResult {
+  doctor_info?: string | null;
+  date_issued?: string | null;
+  overall_notes?: string;
+  prescribed_items: PrescribedItemDraft[];
+  safety_warnings: string[];
+}
+
+export interface SafetyAlert {
+  id: string;
+  severity: 'critical' | 'warning';
+  category: 'inn_duplicate' | 'interaction' | 'food_alcohol' | 'emergency';
+  title: string;
+  description: string;
+  medications?: string[];
+}
+
+export interface AptetchkaDatabase {
+  version: number;
+  exported_at?: string;
+  profile: UserProfile;
+  settings: AppSettings;
+  medications: Medication[];
+  courses: Course[];
+  intake_logs: IntakeLog[];
+  prescriptions: Prescription[];
+  health_diary: HealthDiaryEntry[];
+  chat_messages: ChatMessage[];
+}
+
+export interface ScheduledDoseItem {
+  key: string; // `${course.id}__${date}__${time}`
+  course: Course;
+  medication: Medication;
+  time: string;
+  scheduled_at: string;
+  period: DayPeriod;
+  log?: IntakeLog;
+  status: IntakeStatus;
+}

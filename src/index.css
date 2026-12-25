@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #FAF8F5;
+    --bg-surface: #FFFFFF;
+    --border-soft: #E6E1D8;
+    --text-primary: #1C2421;
+    --text-secondary: #52605A;
+    --accent-sage: #2E7D5B;
+    --accent-sage-soft: #E7F4EE;
+    --accent-amber: #C97A16;
+    --accent-amber-soft: #FDF2E3;
+    --accent-coral: #C94436;
+    --accent-coral-soft: #FDECE9;
+  }
+
+  html {
+    font-family: 'Golos Text', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #FAF8F5;
+    color: #1C2421;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Manrope', 'Golos Text', sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Senior Mode ergonomic typography & touch target elevation */
+.senior-mode {
+  font-size: 1.18rem;
+  line-height: 1.55;
+}
+
+.senior-mode h1 {
+  font-size: 1.85rem;
+  line-height: 1.2;
+}
+
+.senior-mode h2 {
+  font-size: 1.45rem;
+  line-height: 1.25;
+}
+
+.senior-mode .senior-btn {
+  min-height: 58px;
+  font-size: 1.08rem;
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
+}
+
+.senior-mode .senior-subtext {
+  font-size: 1rem;
+}
+
+/* Dedicated print layout for Doctor Clinical Report */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #doctor-report-printable,
+  #doctor-report-printable * {
+    visibility: visible;
+  }
+  #doctor-report-printable {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #FFFFFF !important;
+    color: #1C2421 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
