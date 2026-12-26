@@ -2,15 +2,22 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck2,
   ClipboardList,
+  HeartPulse,
   MessageSquareHeart,
+  Moon,
   Package,
   Settings,
+  Sun,
 } from 'lucide-react';
 import type {
   AppSettings,
   AptetchkaDatabase,
+  ConditionStatus,
   Course,
+  ExtractedDiagnosisCandidate,
+  FamilyMember,
   HealthDiaryEntry,
+  MedicalCondition,
   Medication,
   PrescribedItemDraft,
   ScheduledDoseItem,
@@ -20,13 +27,18 @@ import {
   createEmptyDatabase,
   createSeedDatabase,
   loadDatabase,
+  loadDatabaseAsync,
   saveDatabase,
 } from './data/localDb';
+import { DEFAULT_FAMILY_MEMBER } from './data/seedData';
 import { evaluateMedicationSafety } from './utils/safetyEngine';
 import { checkDoubleIntakeRisk, toIsoDate } from './utils/scheduleEngine';
+import { filterNewDiagnosisCandidates } from './utils/diagnosisExtractor';
+import { syncNativeAlarms } from './utils/nativeBridge';
 import { TodayScreen } from './screens/TodayScreen';
 import { PharmacyScreen } from './screens/PharmacyScreen';
 import { RecipesScreen } from './screens/RecipesScreen';
+import { MedicalCardScreen } from './screens/MedicalCardScreen';
 import { AssistantScreen } from './screens/AssistantScreen';
 import { OnboardingModal } from './components/OnboardingModal';
 import { AddMedicationModal } from './components/AddMedicationModal';
@@ -34,12 +46,13 @@ import { DoubleIntakeDialog } from './components/DoubleIntakeDialog';
 import { AlarmOverlay } from './components/AlarmOverlay';
 import { SettingsModal } from './components/SettingsModal';
 
-type TabId = 'today' | 'pharmacy' | 'recipes' | 'assistant';
+type TabId = 'today' | 'pharmacy' | 'recipes' | 'card' | 'assistant';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'today', label: 'Сегодня', icon: CalendarCheck2 },
   { id: 'pharmacy', label: 'Аптечка', icon: Package },
   { id: 'recipes', label: 'Рецепты', icon: ClipboardList },
+  { id: 'card', label: 'Медкарта', icon: HeartPulse },
   { id: 'assistant', label: 'Помощник', icon: MessageSquareHeart },
 ];
 
@@ -67,20 +80,65 @@ export default function App() {
     minutesAgo: number;
   } | null>(null);
 
+  // Hydrate full snapshot (including compressed photos) from IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    loadDatabaseAsync()
+      .then((full) => {
+        if (active && full && full.settings.onboarding_completed) {
+          setDb(full);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist every update to IndexedDB (+ lightweight mirror)
   useEffect(() => {
     if (db) {
       saveDatabase(db);
     }
   }, [db]);
 
+  // Synchronize Dark/Light class + 6 world visual style tokens on <html>
+  useEffect(() => {
+    const mode = db?.settings.theme_mode ?? 'light';
+    const style = db?.settings.theme_style ?? 'mosaic';
+    const root = document.documentElement;
+    root.classList.toggle('dark', mode === 'dark');
+    root.dataset.style = style;
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', mode === 'dark' ? '#0E121B' : '#F4F6FA');
+    }
+  }, [db?.settings.theme_mode, db?.settings.theme_style]);
+
+  // Synchronize native Android LocalNotifications inside APK whenever courses change
+  useEffect(() => {
+    if (!db) return;
+    syncNativeAlarms(db.courses, db.medications).catch(() => {});
+  }, [db?.courses, db?.medications]);
+
+  const activeMember: FamilyMember = useMemo(() => {
+    if (!db) return DEFAULT_FAMILY_MEMBER;
+    return (
+      db.family_members.find((m) => m.id === db.active_member_id) ||
+      db.family_members[0] ||
+      DEFAULT_FAMILY_MEMBER
+    );
+  }, [db]);
+
   const safetyAlerts = useMemo(() => {
     if (!db) return [];
     const activeMeds = db.courses
-      .filter((c) => c.is_active)
+      .filter((c) => c.is_active && (!c.member_id || c.member_id === activeMember.id))
       .map((c) => db.medications.find((m) => m.id === c.medication_id))
       .filter((m): m is Medication => Boolean(m));
     return evaluateMedicationSafety(activeMeds);
-  }, [db]);
+  }, [db, activeMember.id]);
 
   if (!db) {
     return (
@@ -101,13 +159,17 @@ export default function App() {
       if (!prev) return prev;
       const nowIso = new Date().toISOString();
       const existingIdx = prev.intake_logs.findIndex(
-        (l) => l.course_id === dose.course.id && l.scheduled_at === dose.scheduled_at,
+        (l) =>
+          l.course_id === dose.course.id &&
+          l.scheduled_at === dose.scheduled_at &&
+          (!l.member_id || l.member_id === activeMember.id),
       );
 
       const nextLogs = [...prev.intake_logs];
       if (isExtraDose) {
         nextLogs.push({
           id: `log-extra-${Date.now()}`,
+          member_id: activeMember.id,
           course_id: dose.course.id,
           medication_id: dose.medication.id,
           scheduled_at: dose.scheduled_at,
@@ -125,6 +187,7 @@ export default function App() {
       } else {
         nextLogs.push({
           id: `log-${Date.now()}`,
+          member_id: activeMember.id,
           course_id: dose.course.id,
           medication_id: dose.medication.id,
           scheduled_at: dose.scheduled_at,
@@ -147,7 +210,12 @@ export default function App() {
     setDb((prev) => {
       if (!prev) return prev;
       const nextLogs = prev.intake_logs.filter(
-        (l) => !(l.course_id === dose.course.id && l.scheduled_at === dose.scheduled_at),
+        (l) =>
+          !(
+            l.course_id === dose.course.id &&
+            l.scheduled_at === dose.scheduled_at &&
+            (!l.member_id || l.member_id === activeMember.id)
+          ),
       );
       const nextMeds = prev.medications.map((m) =>
         m.id === dose.medication.id
@@ -179,7 +247,10 @@ export default function App() {
     setDb((prev) => {
       if (!prev) return prev;
       const existingIdx = prev.intake_logs.findIndex(
-        (l) => l.course_id === dose.course.id && l.scheduled_at === dose.scheduled_at,
+        (l) =>
+          l.course_id === dose.course.id &&
+          l.scheduled_at === dose.scheduled_at &&
+          (!l.member_id || l.member_id === activeMember.id),
       );
       const nextLogs = [...prev.intake_logs];
       if (existingIdx >= 0) {
@@ -191,6 +262,7 @@ export default function App() {
       } else {
         nextLogs.push({
           id: `log-snooze-${Date.now()}`,
+          member_id: activeMember.id,
           course_id: dose.course.id,
           medication_id: dose.medication.id,
           scheduled_at: dose.scheduled_at,
@@ -242,7 +314,11 @@ export default function App() {
   };
 
   const handleAddCourse = (courseInput: Omit<Course, 'id'>) => {
-    const newCourse: Course = { ...courseInput, id: `course-${Date.now()}` };
+    const newCourse: Course = {
+      ...courseInput,
+      member_id: courseInput.member_id || activeMember.id,
+      id: `course-${Date.now()}`,
+    };
     setDb((prev) => (prev ? { ...prev, courses: [newCourse, ...prev.courses] } : prev));
   };
 
@@ -274,6 +350,7 @@ export default function App() {
     notes: string;
     imageSrc: string;
     items: PrescribedItemDraft[];
+    diagnosesToAdd?: ExtractedDiagnosisCandidate[];
   }) => {
     setDb((prev) => {
       if (!prev) return prev;
@@ -315,6 +392,7 @@ export default function App() {
         endDt.setDate(endDt.getDate() + Math.max(1, item.duration_days) - 1);
         newCourses.unshift({
           id: `course-rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          member_id: activeMember.id,
           medication_id: med.id,
           prescription_id: rxId,
           dose_amount: 1,
@@ -331,6 +409,7 @@ export default function App() {
 
       const newRx = {
         id: rxId,
+        member_id: activeMember.id,
         title: `Рецепт (${payload.items.map((i) => i.name).slice(0, 2).join(', ')})`,
         doctor_info: payload.doctorInfo,
         date_issued: payload.dateIssued,
@@ -339,11 +418,33 @@ export default function App() {
         created_at: new Date().toISOString(),
       };
 
+      // Auto-add any checked diagnoses from prescription into Medical Card
+      const existingMemberConds = (prev.medical_conditions || []).filter(
+        (c) => !c.member_id || c.member_id === activeMember.id,
+      );
+      const uniqueNewDiags = filterNewDiagnosisCandidates(
+        payload.diagnosesToAdd || [],
+        existingMemberConds,
+      );
+      const addedConditions: MedicalCondition[] = uniqueNewDiags.map((d, idx) => ({
+        id: `cond-rx-${Date.now()}-${idx}`,
+        member_id: activeMember.id,
+        name: d.name,
+        icd_code: d.icd_code,
+        status: d.status,
+        diagnosed_date: payload.dateIssued || todayStr,
+        doctor_info: payload.doctorInfo,
+        source: 'prescription',
+        notes: d.notes || `Из рецепта: ${newRx.title}`,
+        created_at: new Date().toISOString(),
+      }));
+
       return {
         ...prev,
         medications: newMedications,
         courses: newCourses,
         prescriptions: [newRx, ...prev.prescriptions],
+        medical_conditions: [...addedConditions, ...(prev.medical_conditions || [])],
       };
     });
   };
@@ -363,6 +464,7 @@ export default function App() {
           ...prev.chat_messages,
           {
             id: `u-${Date.now()}`,
+            member_id: activeMember.id,
             role: 'user',
             content: userText,
             has_warning: false,
@@ -370,6 +472,7 @@ export default function App() {
           },
           {
             id: `a-${Date.now() + 1}`,
+            member_id: activeMember.id,
             role: 'assistant',
             content: assistantText,
             has_warning: hasWarning,
@@ -387,33 +490,241 @@ export default function App() {
       return {
         ...prev,
         health_diary: [
-          { ...entryInput, id: `diary-${Date.now()}` },
+          { ...entryInput, member_id: entryInput.member_id || activeMember.id, id: `diary-${Date.now()}` },
           ...prev.health_diary,
         ],
       };
     });
   };
 
+  const handleSelectMember = (memberId: string) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const target = prev.family_members.find((m) => m.id === memberId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        active_member_id: memberId,
+        profile: {
+          name: target.name,
+          birth_year: target.birth_year,
+          chronic_conditions: target.chronic_conditions,
+          allergies: target.allergies,
+        },
+      };
+    });
+  };
+
+  const handleAddMember = (memberInput: Omit<FamilyMember, 'id' | 'created_at'>) => {
+    setDb((prev) => {
+      if (!prev || prev.family_members.length >= 20) return prev;
+      const created: FamilyMember = {
+        ...memberInput,
+        id: `member-${Date.now()}`,
+        created_at: new Date().toISOString(),
+      };
+      return {
+        ...prev,
+        active_member_id: created.id,
+        family_members: [...prev.family_members, created],
+        profile: {
+          name: created.name,
+          birth_year: created.birth_year,
+          chronic_conditions: created.chronic_conditions,
+          allergies: created.allergies,
+        },
+      };
+    });
+  };
+
+  const handleDeleteMember = (memberId: string) => {
+    setDb((prev) => {
+      if (!prev || prev.family_members.length <= 1) return prev;
+      const remaining = prev.family_members.filter((m) => m.id !== memberId);
+      const nextActive =
+        prev.active_member_id === memberId ? remaining[0] : prev.family_members.find((m) => m.id === prev.active_member_id) || remaining[0];
+      return {
+        ...prev,
+        active_member_id: nextActive.id,
+        family_members: remaining,
+        profile: {
+          name: nextActive.name,
+          birth_year: nextActive.birth_year,
+          chronic_conditions: nextActive.chronic_conditions,
+          allergies: nextActive.allergies,
+        },
+      };
+    });
+  };
+
   const handleUpdateProfile = (profile: UserProfile) => {
-    setDb((prev) => (prev ? { ...prev, profile } : prev));
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        profile,
+        family_members: prev.family_members.map((m) =>
+          m.id === prev.active_member_id
+            ? {
+                ...m,
+                name: profile.name,
+                birth_year: profile.birth_year,
+                chronic_conditions: profile.chronic_conditions,
+                allergies: profile.allergies,
+              }
+            : m,
+        ),
+      };
+    });
+  };
+
+  const handleUpdateMember = (memberId: string, patch: Partial<FamilyMember>) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const nextMembers = prev.family_members.map((m) =>
+        m.id === memberId ? { ...m, ...patch } : m,
+      );
+      const updatedActive = nextMembers.find((m) => m.id === prev.active_member_id);
+      return {
+        ...prev,
+        family_members: nextMembers,
+        profile: updatedActive
+          ? {
+              name: updatedActive.name,
+              birth_year: updatedActive.birth_year,
+              chronic_conditions: updatedActive.chronic_conditions,
+              allergies: updatedActive.allergies,
+            }
+          : prev.profile,
+      };
+    });
+  };
+
+  const handleAddConditions = (
+    memberId: string,
+    conditions: Array<Omit<MedicalCondition, 'id' | 'member_id' | 'created_at'>>,
+    newAllergies?: string[],
+  ) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const existingMemberConds = (prev.medical_conditions || []).filter(
+        (c) => !c.member_id || c.member_id === memberId,
+      );
+      const unique = filterNewDiagnosisCandidates(
+        conditions.map((c) => ({
+          name: c.name,
+          icd_code: c.icd_code,
+          status: c.status,
+          notes: c.notes,
+          confidence: 0.95,
+        })),
+        existingMemberConds,
+      );
+      const nowIso = new Date().toISOString();
+      const created: MedicalCondition[] = unique.map((u, idx) => {
+        const orig = conditions.find((c) => c.name === u.name) || conditions[0];
+        return {
+          id: `cond-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          member_id: memberId,
+          name: u.name,
+          icd_code: u.icd_code,
+          status: u.status,
+          diagnosed_date: orig?.diagnosed_date || toIsoDate(new Date()),
+          doctor_info: orig?.doctor_info,
+          source: orig?.source || 'manual',
+          notes: u.notes,
+          created_at: nowIso,
+        };
+      });
+
+      // Optionally merge newly discovered allergies into the member's allergy list
+      let nextMembers = prev.family_members;
+      let nextProfile = prev.profile;
+      if (newAllergies && newAllergies.length > 0) {
+        nextMembers = prev.family_members.map((m) => {
+          if (m.id !== memberId) return m;
+          const existingAllergies = (m.allergies || '')
+            .split(/[,;]/)
+            .map((a) => a.trim())
+            .filter(Boolean);
+          const lower = new Set(existingAllergies.map((a) => a.toLowerCase()));
+          for (const alg of newAllergies) {
+            if (alg.trim() && !lower.has(alg.trim().toLowerCase())) {
+              existingAllergies.push(alg.trim());
+              lower.add(alg.trim().toLowerCase());
+            }
+          }
+          return { ...m, allergies: existingAllergies.join(', ') };
+        });
+        const activeAfter = nextMembers.find((m) => m.id === prev.active_member_id);
+        if (activeAfter) {
+          nextProfile = { ...prev.profile, allergies: activeAfter.allergies };
+        }
+      }
+
+      return {
+        ...prev,
+        family_members: nextMembers,
+        profile: nextProfile,
+        medical_conditions: [...created, ...(prev.medical_conditions || [])],
+      };
+    });
+  };
+
+  const handleUpdateConditionStatus = (conditionId: string, status: ConditionStatus) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        medical_conditions: (prev.medical_conditions || []).map((c) =>
+          c.id === conditionId ? { ...c, status } : c,
+        ),
+      };
+    });
+  };
+
+  const handleDeleteCondition = (conditionId: string) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        medical_conditions: (prev.medical_conditions || []).filter((c) => c.id !== conditionId),
+      };
+    });
   };
 
   const handleUpdateSettings = (settings: AppSettings) => {
     setDb((prev) => (prev ? { ...prev, settings } : prev));
   };
 
+  const handleToggleThemeMode = () => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              theme_mode: prev.settings.theme_mode === 'dark' ? 'light' : 'dark',
+            },
+          }
+        : prev,
+    );
+  };
+
+  const isDark = db.settings.theme_mode === 'dark';
+
   return (
-    <div className={`min-h-screen bg-[#FAF8F5] text-[#1C2421] ${db.settings.senior_mode ? 'senior-mode' : ''}`}>
-      {/* Top Bar: 3-Zone Contract on Desktop, Compact 52px Bar on Mobile */}
-      <header className="sticky top-0 z-30 h-[56px] lg:h-[64px] bg-white/95 backdrop-blur-md border-b border-[#E6E1D8]">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+    <div className={`min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors ${db.settings.senior_mode ? 'senior-mode' : ''}`}>
+      {/* Top Bar: 3-Zone Contract on Desktop, Compact Bar on Mobile */}
+      <header className="sticky top-0 z-30 h-[56px] lg:h-[64px] bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-soft)]">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('today');
             }}
-            className="font-display text-xl font-extrabold tracking-tight text-[#1C2421] whitespace-nowrap shrink-0"
+            className="font-display text-xl font-extrabold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0"
           >
             Аптечка
           </a>
@@ -428,8 +739,8 @@ export default function App() {
                   onClick={() => setActiveTab(item.id)}
                   className={`py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                     active
-                      ? 'text-[#2E7D5B] border-[#2E7D5B]'
-                      : 'text-[#52605A] border-transparent hover:text-[#1C2421]'
+                      ? 'text-[var(--accent-text)] border-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] border-transparent hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {item.label}
@@ -438,15 +749,27 @@ export default function App() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setShowSettings(true)}
-            aria-label="Настройки и режим заботы"
-            className="min-h-[42px] px-3.5 rounded-xl bg-[#FAF8F5] hover:bg-[#EFEAE0] border border-[#E6E1D8] text-sm font-semibold text-[#1C2421] inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <Settings className="w-4 h-4 text-[#2E7D5B]" />
-            <span>Настройки</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleThemeMode}
+              aria-label={isDark ? 'Включить светлую тему' : 'Включить ночную тему'}
+              title={isDark ? 'Светлая тема' : 'Ночная тема'}
+              className="w-[42px] h-[42px] rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] inline-flex items-center justify-center shrink-0 transition-colors"
+            >
+              {isDark ? <Sun className="w-4 h-4 text-[var(--warn-text)]" /> : <Moon className="w-4 h-4 text-[var(--accent-text)]" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="Настройки, темы и семья"
+              className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Settings className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>Настройки</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -455,6 +778,7 @@ export default function App() {
         {activeTab === 'today' && (
           <TodayScreen
             db={db}
+            activeMember={activeMember}
             safetyAlerts={safetyAlerts}
             onTakeDose={handleTakeDoseClick}
             onSnoozeDose={handleSnoozeDose}
@@ -468,6 +792,9 @@ export default function App() {
                   : prev,
               )
             }
+            onToggleThemeMode={handleToggleThemeMode}
+            onSelectMember={handleSelectMember}
+            onOpenFamilyManager={() => setShowSettings(true)}
             onTestAlarm={(dose) => setAlarmDose(dose)}
             onGoToRecipes={() => setActiveTab('recipes')}
           />
@@ -485,6 +812,7 @@ export default function App() {
         {activeTab === 'recipes' && (
           <RecipesScreen
             db={db}
+            activeMember={activeMember}
             onAddCourse={handleAddCourse}
             onToggleCourseActive={handleToggleCourseActive}
             onDeleteCourse={handleDeleteCourse}
@@ -492,9 +820,23 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'card' && (
+          <MedicalCardScreen
+            db={db}
+            activeMember={activeMember}
+            onSelectMember={handleSelectMember}
+            onOpenFamilyManager={() => setShowSettings(true)}
+            onUpdateMember={handleUpdateMember}
+            onAddConditions={handleAddConditions}
+            onUpdateConditionStatus={handleUpdateConditionStatus}
+            onDeleteCondition={handleDeleteCondition}
+          />
+        )}
+
         {activeTab === 'assistant' && (
           <AssistantScreen
             db={db}
+            activeMember={activeMember}
             safetyAlerts={safetyAlerts}
             onAppendMessages={handleAppendMessages}
             onAddDiaryEntry={handleAddDiaryEntry}
@@ -502,10 +844,10 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom 4-Tab Bar (strictly 4 large tabs) */}
+      {/* Mobile Fixed Bottom 5-Tab Bar */}
       <nav
         aria-label="Нижняя навигация"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E6E1D8] grid grid-cols-4 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-soft)] grid grid-cols-5 items-center"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -515,12 +857,12 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                active ? 'text-[#2E7D5B]' : 'text-[#52605A]'
+              className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors px-0.5 ${
+                active ? 'text-[var(--accent-text)]' : 'text-[var(--text-secondary)]'
               }`}
             >
-              <Icon className="w-[22px] h-[22px]" />
-              <span className="text-[11px] font-semibold whitespace-nowrap">{item.label}</span>
+              <Icon className="w-[21px] h-[21px]" />
+              <span className="text-[10px] font-semibold whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}
@@ -530,6 +872,7 @@ export default function App() {
       {showAddMed && (
         <AddMedicationModal
           demoMode={db.settings.demo_mode}
+          apiBaseUrl={db.settings.api_base_url}
           onClose={() => setShowAddMed(false)}
           onSave={handleAddMedication}
         />
@@ -555,6 +898,11 @@ export default function App() {
         <AlarmOverlay
           dose={alarmDose}
           voiceReadout={db.settings.voice_readout}
+          voiceEngine={db.settings.voice_engine}
+          voicePreset={db.settings.voice_preset}
+          speechRate={db.settings.speech_rate}
+          apiBaseUrl={db.settings.api_base_url}
+          demoMode={db.settings.demo_mode}
           onConfirmTaken={() => {
             recordTaken(alarmDose, false);
             setAlarmDose(null);
@@ -570,8 +918,12 @@ export default function App() {
       {showSettings && (
         <SettingsModal
           db={db}
+          activeMember={activeMember}
           onUpdateProfile={handleUpdateProfile}
           onUpdateSettings={handleUpdateSettings}
+          onSelectMember={handleSelectMember}
+          onAddMember={handleAddMember}
+          onDeleteMember={handleDeleteMember}
           onImportDatabase={(nextDb) => setDb(nextDb)}
           onClose={() => setShowSettings(false)}
         />

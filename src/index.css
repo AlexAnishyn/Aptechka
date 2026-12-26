@@ -1,29 +1,799 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  :root {
-    --bg-canvas: #FAF8F5;
+  /* =========================================================================
+     STYLE 1 (DEFAULT): «Цветные блоки (Bento Mosaic)» — Light
+     Distinct color-coded medication cards so adjacent items never merge!
+     Font: Nunito (display) + Golos Text (body) | Soft rounded corners (24px)
+     ========================================================================= */
+  :root,
+  :root[data-style="mosaic"] {
+    --font-display: 'Nunito', 'Manrope', sans-serif;
+    --font-body: 'Golos Text', -apple-system, BlinkMacSystemFont, sans-serif;
+    --radius-card: 24px;
+    --radius-inner: 18px;
+    --radius-btn: 16px;
+    --border-w: 2px;
+    --shadow-card: 0 3px 10px rgba(24, 34, 48, 0.05);
+    --shadow-med: 0 2px 8px rgba(24, 34, 48, 0.06);
+
+    --bg-canvas: #F3F4F8;
     --bg-surface: #FFFFFF;
-    --border-soft: #E6E1D8;
-    --text-primary: #1C2421;
-    --text-secondary: #52605A;
-    --accent-sage: #2E7D5B;
-    --accent-sage-soft: #E7F4EE;
-    --accent-amber: #C97A16;
-    --accent-amber-soft: #FDF2E3;
-    --accent-coral: #C94436;
-    --accent-coral-soft: #FDECE9;
+    --bg-surface-muted: #EBEEF5;
+    --bg-surface-hover: #E0E5F0;
+    --border-soft: #CFD6E6;
+    --border-strong: #AAB6D0;
+    --text-primary: #172030;
+    --text-secondary: #4A5770;
+    --accent: #2563EB;
+    --accent-hover: #1D4ED8;
+    --accent-text: #1E4FBF;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #E5EFFF;
+    --accent-border: #A8C7FA;
+    --warn: #C97A16;
+    --warn-text: #945608;
+    --warn-soft: #FEF3E2;
+    --warn-border: #E8C58E;
+    --danger: #C94436;
+    --danger-text: #B23326;
+    --danger-soft: #FDECE9;
+    --danger-border: #EBB0A8;
+    --taken-bg: #E6F8EE;
+    --taken-border: #86D4A8;
+
+    --period-morning-bg: #FFF5E4;
+    --period-morning-border: #EAC58A;
+    --period-morning-accent: #B26208;
+    --period-day-bg: #E6F6F0;
+    --period-day-border: #96D4BE;
+    --period-day-accent: #186E50;
+    --period-evening-bg: #EAF0FE;
+    --period-evening-border: #A9C0F5;
+    --period-evening-accent: #2E4DA8;
+    --period-night-bg: #F3EBFC;
+    --period-night-border: #C9B0EC;
+    --period-night-accent: #623BA1;
+
+    /* 6 vibrant harmonious card slots for Bento Mosaic */
+    --med-0-bg: #FFF9EB;
+    --med-0-border: #E8C987;
+    --med-0-tag: #9E5C0A;
+    --med-1-bg: #EDF6FF;
+    --med-1-border: #9EC5EE;
+    --med-1-tag: #175796;
+    --med-2-bg: #ECFBF2;
+    --med-2-border: #94D4B0;
+    --med-2-tag: #186B43;
+    --med-3-bg: #FFF0F2;
+    --med-3-border: #ECAEBA;
+    --med-3-tag: #A12D48;
+    --med-4-bg: #F4EEFF;
+    --med-4-border: #C2AEEB;
+    --med-4-tag: #5B389E;
+    --med-5-bg: #EDF9FA;
+    --med-5-border: #93D2D8;
+    --med-5-tag: #146A73;
+  }
+
+  /* =========================================================================
+     STYLE 2: «Скандинавский минимализм (Apple Clean)» — Light
+     Crisp iOS Health surfaces, hairline 1px borders, clean blue accent
+     Font: Manrope + Golos Text | Smooth squircle 20px corners
+     ========================================================================= */
+  :root[data-style="apple"] {
+    --font-display: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Golos Text', -apple-system, BlinkMacSystemFont, sans-serif;
+    --radius-card: 20px;
+    --radius-inner: 14px;
+    --radius-btn: 14px;
+    --border-w: 1px;
+    --shadow-card: 0 2px 12px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-med: 0 2px 8px rgba(15, 23, 42, 0.04);
+
+    --bg-canvas: #F2F4F7;
+    --bg-surface: #FFFFFF;
+    --bg-surface-muted: #F5F7FA;
+    --bg-surface-hover: #E9EEF5;
+    --border-soft: #DCE2EC;
+    --border-strong: #BAC4D4;
+    --text-primary: #111827;
+    --text-secondary: #536073;
+    --accent: #0A7AFF;
+    --accent-hover: #0062D6;
+    --accent-text: #005EC9;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #EBF4FF;
+    --accent-border: #B8D8FF;
+    --taken-bg: #EEF9F2;
+    --taken-border: #B4E2C6;
+
+    --period-morning-bg: #FFFFFF;
+    --period-morning-border: #E5D4B3;
+    --period-morning-accent: #B3680F;
+    --period-day-bg: #FFFFFF;
+    --period-day-border: #BAD8EE;
+    --period-day-accent: #0A68B8;
+    --period-evening-bg: #FFFFFF;
+    --period-evening-border: #C4D0EE;
+    --period-evening-accent: #3B52A0;
+    --period-night-bg: #FFFFFF;
+    --period-night-border: #D2C6E8;
+    --period-night-accent: #63449B;
+
+    /* Subtle calm differentiation on clean white canvas */
+    --med-0-bg: #FFFFFF;
+    --med-0-border: #D5DFEC;
+    --med-0-tag: #005EC9;
+    --med-1-bg: #F9FBFE;
+    --med-1-border: #CFDCEB;
+    --med-1-tag: #176A50;
+    --med-2-bg: #FFFFFF;
+    --med-2-border: #D5DFEC;
+    --med-2-tag: #7A4B0C;
+    --med-3-bg: #FAF9FD;
+    --med-3-border: #D8D2E8;
+    --med-3-tag: #5C3E94;
+    --med-4-bg: #FFFFFF;
+    --med-4-border: #D5DFEC;
+    --med-4-tag: #005EC9;
+    --med-5-bg: #F8FCFA;
+    --med-5-border: #CCE0D6;
+    --med-5-tag: #1B6E52;
+  }
+
+  /* =========================================================================
+     STYLE 3: «Material You (Спокойный шалфей)» — Light
+     Google M3 expressive tonal surfaces, extra-round 28px cards, pill buttons
+     Font: Manrope + Golos Text | Tonal elevation (no harsh shadows)
+     ========================================================================= */
+  :root[data-style="material"] {
+    --font-display: 'Manrope', 'Golos Text', sans-serif;
+    --font-body: 'Golos Text', sans-serif;
+    --radius-card: 28px;
+    --radius-inner: 22px;
+    --radius-btn: 999px;
+    --border-w: 1px;
+    --shadow-card: none;
+    --shadow-med: none;
+
+    --bg-canvas: #F3F1EA;
+    --bg-surface: #FFFDF8;
+    --bg-surface-muted: #EAE6DC;
+    --bg-surface-hover: #DFDACE;
+    --border-soft: #D6D0C2;
+    --border-strong: #BCB4A3;
+    --text-primary: #1A2320;
+    --text-secondary: #4C5B55;
+    --accent: #2B7857;
+    --accent-hover: #216145;
+    --accent-text: #226649;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #DCEFE5;
+    --accent-border: #AED8C3;
+    --taken-bg: #E4F4EB;
+    --taken-border: #AED6C0;
+
+    --period-morning-bg: #FAF0DC;
+    --period-morning-border: #E5CFA7;
+    --period-morning-accent: #A55E0D;
+    --period-day-bg: #E4F2EB;
+    --period-day-border: #B6D8C7;
+    --period-day-accent: #226B4C;
+    --period-evening-bg: #E8ECF8;
+    --period-evening-border: #C3CCE8;
+    --period-evening-accent: #3C5096;
+    --period-night-bg: #EFEAF7;
+    --period-night-border: #D2C5E5;
+    --period-night-accent: #614191;
+
+    /* Tonal Material 3 cards */
+    --med-0-bg: #FFFDF8;
+    --med-0-border: #D4CEC0;
+    --med-0-tag: #226649;
+    --med-1-bg: #F6F4EC;
+    --med-1-border: #CEC7B7;
+    --med-1-tag: #8A540E;
+    --med-2-bg: #FFFDF8;
+    --med-2-border: #D4CEC0;
+    --med-2-tag: #35548F;
+    --med-3-bg: #F5F2EB;
+    --med-3-border: #CFC8B8;
+    --med-3-tag: #614191;
+    --med-4-bg: #FFFDF8;
+    --med-4-border: #D4CEC0;
+    --med-4-tag: #226649;
+    --med-5-bg: #F4F5EF;
+    --med-5-border: #C8D0C3;
+    --med-5-tag: #226649;
+  }
+
+  /* =========================================================================
+     STYLE 4: «Необрутализм (Чёткие рамки)» — Light
+     Bold 2.5px ink borders, solid offset shadows, sharp 10px corners, colorful fills
+     Font: Rubik (geometric punchy) + Golos Text
+     ========================================================================= */
+  :root[data-style="neobrutal"] {
+    --font-display: 'Rubik', 'Manrope', sans-serif;
+    --font-body: 'Golos Text', sans-serif;
+    --radius-card: 10px;
+    --radius-inner: 8px;
+    --radius-btn: 8px;
+    --border-w: 2.5px;
+    --shadow-card: 4px 4px 0px #18181B;
+    --shadow-med: 3px 3px 0px #18181B;
+
+    --bg-canvas: #FFFDF5;
+    --bg-surface: #FFFFFF;
+    --bg-surface-muted: #F5F1E3;
+    --bg-surface-hover: #EAE3CE;
+    --border-soft: #18181B;
+    --border-strong: #09090B;
+    --text-primary: #121214;
+    --text-secondary: #3F3F46;
+    --accent: #FF6B35;
+    --accent-hover: #E55420;
+    --accent-text: #C2410C;
+    --accent-btn-text: #121214;
+    --accent-soft: #FFE4D6;
+    --accent-border: #18181B;
+    --warn: #F59E0B;
+    --warn-text: #92400E;
+    --warn-soft: #FEF3C7;
+    --warn-border: #18181B;
+    --danger: #EF4444;
+    --danger-text: #991B1B;
+    --danger-soft: #FEE2E2;
+    --danger-border: #18181B;
+    --taken-bg: #DCFCE7;
+    --taken-border: #18181B;
+
+    --period-morning-bg: #FEF08A;
+    --period-morning-border: #18181B;
+    --period-morning-accent: #713F12;
+    --period-day-bg: #BAE6FD;
+    --period-day-border: #18181B;
+    --period-day-accent: #0C4A6E;
+    --period-evening-bg: #DDD6FE;
+    --period-evening-border: #18181B;
+    --period-evening-accent: #4C1D95;
+    --period-night-bg: #FBCFE8;
+    --period-night-border: #18181B;
+    --period-night-accent: #831843;
+
+    /* Distinct colorful Neo-Brutalist medication blocks */
+    --med-0-bg: #FFFBEB;
+    --med-0-border: #18181B;
+    --med-0-tag: #92400E;
+    --med-1-bg: #EFF6FF;
+    --med-1-border: #18181B;
+    --med-1-tag: #1E40AF;
+    --med-2-bg: #ECFDF5;
+    --med-2-border: #18181B;
+    --med-2-tag: #065F46;
+    --med-3-bg: #FFF1F2;
+    --med-3-border: #18181B;
+    --med-3-tag: #9F1239;
+    --med-4-bg: #F5F3FF;
+    --med-4-border: #18181B;
+    --med-4-tag: #5B21B6;
+    --med-5-bg: #ECFEFF;
+    --med-5-border: #18181B;
+    --med-5-tag: #155E75;
+  }
+
+  /* =========================================================================
+     STYLE 5: «Классическая книга (Editorial Serif)» — Light
+     Warm book-paper ivory, refined Lora Serif headings + PT Sans body, crisp 6px rules
+     ========================================================================= */
+  :root[data-style="editorial"] {
+    --font-display: 'Lora', Georgia, serif;
+    --font-body: 'PT Sans', -apple-system, sans-serif;
+    --radius-card: 6px;
+    --radius-inner: 4px;
+    --radius-btn: 4px;
+    --border-w: 1.5px;
+    --shadow-card: 0 1px 3px rgba(42, 31, 21, 0.06);
+    --shadow-med: none;
+
+    --bg-canvas: #F7F2E8;
+    --bg-surface: #FFFDF8;
+    --bg-surface-muted: #EFE8D9;
+    --bg-surface-hover: #E5DBCA;
+    --border-soft: #CBBFA9;
+    --border-strong: #9C8E75;
+    --text-primary: #241C14;
+    --text-secondary: #5E5042;
+    --accent: #7F2D3A;
+    --accent-hover: #63202B;
+    --accent-text: #742532;
+    --accent-btn-text: #FFFDF8;
+    --accent-soft: #F7E8EA;
+    --accent-border: #D9B0B6;
+    --taken-bg: #ECF4EC;
+    --taken-border: #A8C8AC;
+
+    --period-morning-bg: #FAF2E1;
+    --period-morning-border: #D4BF98;
+    --period-morning-accent: #8A4F10;
+    --period-day-bg: #EFF3EC;
+    --period-day-border: #BAC8B4;
+    --period-day-accent: #355E3B;
+    --period-evening-bg: #F2ECF3;
+    --period-evening-border: #CBBCD0;
+    --period-evening-accent: #683A73;
+    --period-night-bg: #ECEBF2;
+    --period-night-border: #BFBDD4;
+    --period-night-accent: #3F3C70;
+
+    --med-0-bg: #FFFDF8;
+    --med-0-border: #C8BCA6;
+    --med-0-tag: #742532;
+    --med-1-bg: #FBF7EE;
+    --med-1-border: #C3B59B;
+    --med-1-tag: #355E3B;
+    --med-2-bg: #FFFDF8;
+    --med-2-border: #C8BCA6;
+    --med-2-tag: #8A4F10;
+    --med-3-bg: #FAF5EE;
+    --med-3-border: #C4B49F;
+    --med-3-tag: #5C3966;
+    --med-4-bg: #FFFDF8;
+    --med-4-border: #C8BCA6;
+    --med-4-tag: #742532;
+    --med-5-bg: #F6F8F3;
+    --med-5-border: #B8C4B2;
+    --med-5-tag: #355E3B;
+  }
+
+  /* =========================================================================
+     STYLE 6: «Высокий контраст (WCAG AAA)» — Light
+     Maximum clarity for low vision: pure white/black, thick 2.5px borders, bold Rubik
+     ========================================================================= */
+  :root[data-style="contrast"] {
+    --font-display: 'Rubik', 'Manrope', sans-serif;
+    --font-body: 'Golos Text', sans-serif;
+    --radius-card: 14px;
+    --radius-inner: 10px;
+    --radius-btn: 12px;
+    --border-w: 2.5px;
+    --shadow-card: none;
+    --shadow-med: none;
+
+    --bg-canvas: #FFFFFF;
+    --bg-surface: #FFFFFF;
+    --bg-surface-muted: #F0F0F0;
+    --bg-surface-hover: #E0E0E0;
+    --border-soft: #111111;
+    --border-strong: #000000;
+    --text-primary: #000000;
+    --text-secondary: #1F1F1F;
+    --accent: #0047AB;
+    --accent-hover: #003380;
+    --accent-text: #003A8C;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #E6F0FF;
+    --accent-border: #0047AB;
+    --warn: #9A4A00;
+    --warn-text: #7A3800;
+    --warn-soft: #FFF4CC;
+    --warn-border: #9A4A00;
+    --danger: #B00020;
+    --danger-text: #96001A;
+    --danger-soft: #FFE6EA;
+    --danger-border: #B00020;
+    --taken-bg: #E7F7EC;
+    --taken-border: #0B6623;
+
+    --period-morning-bg: #FFF7D6;
+    --period-morning-border: #8A5300;
+    --period-morning-accent: #6E4200;
+    --period-day-bg: #E7F3FF;
+    --period-day-border: #0047AB;
+    --period-day-accent: #003580;
+    --period-evening-bg: #F0ECFF;
+    --period-evening-border: #3B2299;
+    --period-evening-accent: #2D187A;
+    --period-night-bg: #F2F2F2;
+    --period-night-border: #111111;
+    --period-night-accent: #000000;
+
+    --med-0-bg: #FFFFFF;
+    --med-0-border: #000000;
+    --med-0-tag: #003A8C;
+    --med-1-bg: #F5F9FF;
+    --med-1-border: #0047AB;
+    --med-1-tag: #003A8C;
+    --med-2-bg: #FFFDF0;
+    --med-2-border: #7A3800;
+    --med-2-tag: #7A3800;
+    --med-3-bg: #F4FBF6;
+    --med-3-border: #0B6623;
+    --med-3-tag: #0B6623;
+    --med-4-bg: #F9F5FF;
+    --med-4-border: #3B2299;
+    --med-4-tag: #3B2299;
+    --med-5-bg: #FFFFFF;
+    --med-5-border: #000000;
+    --med-5-tag: #000000;
+  }
+
+  /* =========================================================================
+     DARK MODE OVERRIDES FOR ALL 6 WORLD DESIGN STYLES
+     ========================================================================= */
+
+  /* DARK 1: «Цветные блоки (Bento Mosaic)» — Dark */
+  .dark,
+  .dark[data-style="mosaic"] {
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.35);
+    --shadow-med: 0 2px 10px rgba(0, 0, 0, 0.3);
+
+    --bg-canvas: #0E121B;
+    --bg-surface: #171E2C;
+    --bg-surface-muted: #20293B;
+    --bg-surface-hover: #2A364E;
+    --border-soft: #31405C;
+    --border-strong: #465B82;
+    --text-primary: #F1F5FD;
+    --text-secondary: #A6B4CE;
+    --accent: #3B82F6;
+    --accent-hover: #2563EB;
+    --accent-text: #82B4FF;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #172A4D;
+    --accent-border: #2F5597;
+    --warn: #E29B3B;
+    --warn-text: #F7C272;
+    --warn-soft: #312412;
+    --warn-border: #73501F;
+    --danger: #E05A4D;
+    --danger-text: #FF9C91;
+    --danger-soft: #381917;
+    --danger-border: #82352E;
+    --taken-bg: #132C22;
+    --taken-border: #2E6F54;
+
+    --period-morning-bg: #261E13;
+    --period-morning-border: #634922;
+    --period-morning-accent: #F7C26E;
+    --period-day-bg: #122620;
+    --period-day-border: #2A5C4C;
+    --period-day-accent: #6FE0B3;
+    --period-evening-bg: #161F36;
+    --period-evening-border: #334A7D;
+    --period-evening-accent: #95B4FA;
+    --period-night-bg: #211833;
+    --period-night-border: #4D3873;
+    --period-night-accent: #CAAEF9;
+
+    /* 6 rich distinct dark jewel-tinted cards */
+    --med-0-bg: #251E15;
+    --med-0-border: #6A4F26;
+    --med-0-tag: #F5BF6C;
+    --med-1-bg: #142235;
+    --med-1-border: #2D537F;
+    --med-1-tag: #7FC2FA;
+    --med-2-bg: #132820;
+    --med-2-border: #2B614B;
+    --med-2-tag: #72DFB0;
+    --med-3-bg: #2C1821;
+    --med-3-border: #73344D;
+    --med-3-tag: #F59AB9;
+    --med-4-bg: #201A33;
+    --med-4-border: #4E3C7A;
+    --med-4-tag: #C5AEFA;
+    --med-5-bg: #12272B;
+    --med-5-border: #2A6069;
+    --med-5-tag: #6ED9E4;
+  }
+
+  /* DARK 2: «Скандинавский минимализм (Apple Clean)» — Dark */
+  .dark[data-style="apple"] {
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.4);
+    --shadow-med: 0 2px 8px rgba(0, 0, 0, 0.3);
+
+    --bg-canvas: #0B0E14;
+    --bg-surface: #151A23;
+    --bg-surface-muted: #1E2532;
+    --bg-surface-hover: #283142;
+    --border-soft: #2C3648;
+    --border-strong: #3E4D66;
+    --text-primary: #F3F6FA;
+    --text-secondary: #9CA9BE;
+    --accent: #2F8CFF;
+    --accent-hover: #4C9EFF;
+    --accent-text: #7AB8FF;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #152842;
+    --accent-border: #2B5282;
+    --taken-bg: #12281F;
+    --taken-border: #295C46;
+
+    --period-morning-bg: #1A1814;
+    --period-morning-border: #4D3F25;
+    --period-morning-accent: #F2BD6B;
+    --period-day-bg: #131B24;
+    --period-day-border: #284766;
+    --period-day-accent: #7CC2FA;
+    --period-evening-bg: #151929;
+    --period-evening-border: #2F3E6B;
+    --period-evening-accent: #9CB4FA;
+    --period-night-bg: #1B1626;
+    --period-night-border: #40325E;
+    --period-night-accent: #C7B0F7;
+
+    --med-0-bg: #181E28;
+    --med-0-border: #2E3A4D;
+    --med-0-tag: #7AB8FF;
+    --med-1-bg: #141B26;
+    --med-1-border: #2A384D;
+    --med-1-tag: #70D9AE;
+    --med-2-bg: #181E28;
+    --med-2-border: #2E3A4D;
+    --med-2-tag: #F2BD6B;
+    --med-3-bg: #191B29;
+    --med-3-border: #333754;
+    --med-3-tag: #C7B0F7;
+    --med-4-bg: #181E28;
+    --med-4-border: #2E3A4D;
+    --med-4-tag: #7AB8FF;
+    --med-5-bg: #141F22;
+    --med-5-border: #2A4047;
+    --med-5-tag: #70D9AE;
+  }
+
+  /* DARK 3: «Material You (Спокойный шалфей)» — Dark */
+  .dark[data-style="material"] {
+    --shadow-card: none;
+    --shadow-med: none;
+
+    --bg-canvas: #0F1513;
+    --bg-surface: #17211E;
+    --bg-surface-muted: #1F2D28;
+    --bg-surface-hover: #283A34;
+    --border-soft: #2E413A;
+    --border-strong: #415A51;
+    --text-primary: #F0F6F3;
+    --text-secondary: #A9BCB4;
+    --accent: #2D8A63;
+    --accent-hover: #36A073;
+    --accent-text: #6EDAA9;
+    --accent-btn-text: #FFFFFF;
+    --accent-soft: #173327;
+    --accent-border: #2C614B;
+    --taken-bg: #152B22;
+    --taken-border: #2C5E49;
+
+    --period-morning-bg: #262015;
+    --period-morning-border: #594626;
+    --period-morning-accent: #F4BC6B;
+    --period-day-bg: #152822;
+    --period-day-border: #2B5748;
+    --period-day-accent: #73D9AE;
+    --period-evening-bg: #182034;
+    --period-evening-border: #324269;
+    --period-evening-accent: #9DB5F9;
+    --period-night-bg: #211A30;
+    --period-night-border: #473663;
+    --period-night-accent: #C7AEF5;
+
+    --med-0-bg: #1A2622;
+    --med-0-border: #324A42;
+    --med-0-tag: #6EDAA9;
+    --med-1-bg: #212A24;
+    --med-1-border: #3D4E42;
+    --med-1-tag: #F4BC6B;
+    --med-2-bg: #1A2622;
+    --med-2-border: #324A42;
+    --med-2-tag: #9DB5F9;
+    --med-3-bg: #21232D;
+    --med-3-border: #3C4154;
+    --med-3-tag: #C7AEF5;
+    --med-4-bg: #1A2622;
+    --med-4-border: #324A42;
+    --med-4-tag: #6EDAA9;
+    --med-5-bg: #1C2926;
+    --med-5-border: #344D47;
+    --med-5-tag: #6EDAA9;
+  }
+
+  /* DARK 4: «Необрутализм (Чёткие рамки)» — Dark */
+  .dark[data-style="neobrutal"] {
+    --shadow-card: 4px 4px 0px #F5C451;
+    --shadow-med: 3px 3px 0px #F5C451;
+
+    --bg-canvas: #141418;
+    --bg-surface: #1D1D24;
+    --bg-surface-muted: #272731;
+    --bg-surface-hover: #323240;
+    --border-soft: #E4E4EA;
+    --border-strong: #FFFFFF;
+    --text-primary: #FAFAFA;
+    --text-secondary: #C4C4D0;
+    --accent: #FF8749;
+    --accent-hover: #FFA06B;
+    --accent-text: #FFA87A;
+    --accent-btn-text: #121214;
+    --accent-soft: #3B2316;
+    --accent-border: #FF8749;
+    --warn: #FBBF24;
+    --warn-text: #FDE68A;
+    --warn-soft: #33270B;
+    --warn-border: #FBBF24;
+    --danger: #F87171;
+    --danger-text: #FCA5A5;
+    --danger-soft: #3B1719;
+    --danger-border: #F87171;
+    --taken-bg: #143322;
+    --taken-border: #4ADE80;
+
+    --period-morning-bg: #2D2611;
+    --period-morning-border: #F5C451;
+    --period-morning-accent: #FDE68A;
+    --period-day-bg: #132938;
+    --period-day-border: #60C5FF;
+    --period-day-accent: #93D8FF;
+    --period-evening-bg: #231D38;
+    --period-evening-border: #B39DFF;
+    --period-evening-accent: #D3C4FF;
+    --period-night-bg: #33182A;
+    --period-night-border: #F48FB1;
+    --period-night-accent: #F9BBD0;
+
+    --med-0-bg: #292313;
+    --med-0-border: #F5C451;
+    --med-0-tag: #FDE68A;
+    --med-1-bg: #142538;
+    --med-1-border: #60C5FF;
+    --med-1-tag: #93D8FF;
+    --med-2-bg: #132D22;
+    --med-2-border: #4ADE80;
+    --med-2-tag: #86EFAC;
+    --med-3-bg: #331924;
+    --med-3-border: #FB7185;
+    --med-3-tag: #FDA4AF;
+    --med-4-bg: #231B38;
+    --med-4-border: #C084FC;
+    --med-4-tag: #D8B4FE;
+    --med-5-bg: #122C30;
+    --med-5-border: #22D3EE;
+    --med-5-tag: #67E8F9;
+  }
+
+  /* DARK 5: «Классическая книга (Editorial Serif)» — Dark */
+  .dark[data-style="editorial"] {
+    --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35);
+    --shadow-med: none;
+
+    --bg-canvas: #16120F;
+    --bg-surface: #211B16;
+    --bg-surface-muted: #2B231D;
+    --bg-surface-hover: #362C25;
+    --border-soft: #4A3D32;
+    --border-strong: #6B5849;
+    --text-primary: #F7EFE4;
+    --text-secondary: #C5B6A6;
+    --accent: #C75D6C;
+    --accent-hover: #D97280;
+    --accent-text: #F098A4;
+    --accent-btn-text: #16120F;
+    --accent-soft: #381F23;
+    --accent-border: #784049;
+    --taken-bg: #19291E;
+    --taken-border: #395D43;
+
+    --period-morning-bg: #292014;
+    --period-morning-border: #5E4A2C;
+    --period-morning-accent: #F0BE78;
+    --period-day-bg: #19261D;
+    --period-day-border: #3B5943;
+    --period-day-accent: #8CD49F;
+    --period-evening-bg: #261B29;
+    --period-evening-border: #573E5E;
+    --period-evening-accent: #D7ABE3;
+    --period-night-bg: #1E1D2B;
+    --period-night-border: #434161;
+    --period-night-accent: #B6B3ED;
+
+    --med-0-bg: #241E18;
+    --med-0-border: #524337;
+    --med-0-tag: #F098A4;
+    --med-1-bg: #1E241E;
+    --med-1-border: #3F5242;
+    --med-1-tag: #8CD49F;
+    --med-2-bg: #292117;
+    --med-2-border: #5C4931;
+    --med-2-tag: #F0BE78;
+    --med-3-bg: #261E26;
+    --med-3-border: #544154;
+    --med-3-tag: #D7ABE3;
+    --med-4-bg: #241E18;
+    --med-4-border: #524337;
+    --med-4-tag: #F098A4;
+    --med-5-bg: #1D2422;
+    --med-5-border: #3D524C;
+    --med-5-tag: #8CD49F;
+  }
+
+  /* DARK 6: «Высокий контраст (WCAG AAA)» — Dark */
+  .dark[data-style="contrast"] {
+    --shadow-card: none;
+    --shadow-med: none;
+
+    --bg-canvas: #000000;
+    --bg-surface: #0D0D0D;
+    --bg-surface-muted: #1A1A1A;
+    --bg-surface-hover: #292929;
+    --border-soft: #E5E5E5;
+    --border-strong: #FFFFFF;
+    --text-primary: #FFFFFF;
+    --text-secondary: #E0E0E0;
+    --accent: #FFD400;
+    --accent-hover: #FFE047;
+    --accent-text: #FFE047;
+    --accent-btn-text: #000000;
+    --accent-soft: #262000;
+    --accent-border: #FFD400;
+    --warn: #FFB703;
+    --warn-text: #FFD166;
+    --warn-soft: #2B1F00;
+    --warn-border: #FFB703;
+    --danger: #FF5964;
+    --danger-text: #FF8C94;
+    --danger-soft: #330A0E;
+    --danger-border: #FF5964;
+    --taken-bg: #082914;
+    --taken-border: #4ADE80;
+
+    --period-morning-bg: #241A00;
+    --period-morning-border: #FFD400;
+    --period-morning-accent: #FFE047;
+    --period-day-bg: #001F33;
+    --period-day-border: #5CC8FF;
+    --period-day-accent: #82D6FF;
+    --period-evening-bg: #1B1236;
+    --period-evening-border: #BBA3FF;
+    --period-evening-accent: #D1C0FF;
+    --period-night-bg: #141414;
+    --period-night-border: #FFFFFF;
+    --period-night-accent: #FFFFFF;
+
+    --med-0-bg: #0F0F0F;
+    --med-0-border: #FFFFFF;
+    --med-0-tag: #FFE047;
+    --med-1-bg: #001A2C;
+    --med-1-border: #5CC8FF;
+    --med-1-tag: #82D6FF;
+    --med-2-bg: #211800;
+    --med-2-border: #FFD400;
+    --med-2-tag: #FFE047;
+    --med-3-bg: #072412;
+    --med-3-border: #4ADE80;
+    --med-3-tag: #86EFAC;
+    --med-4-bg: #1A1030;
+    --med-4-border: #C4B5FD;
+    --med-4-tag: #DDD6FE;
+    --med-5-bg: #0F0F0F;
+    --med-5-border: #FFFFFF;
+    --med-5-tag: #FFFFFF;
   }
 
   html {
-    font-family: 'Golos Text', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #FAF8F5;
-    color: #1C2421;
+    font-family: var(--font-body);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     -webkit-tap-highlight-color: transparent;
   }
 
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+  }
+
   h1, h2, h3, h4, .font-display {
-    font-family: 'Manrope', 'Golos Text', sans-serif;
+    font-family: var(--font-display);
   }
 
   .font-mono-num {
@@ -34,6 +804,65 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* =========================================================================
+   STYLE-AWARE STRUCTURAL PRIMITIVES
+   Automatically adapt corners, border thickness, shadows, and card color slots
+   across all 6 world design styles!
+   ========================================================================= */
+.app-card {
+  border-radius: var(--radius-card);
+  border-width: var(--border-w);
+  border-style: solid;
+  box-shadow: var(--shadow-card);
+}
+
+.app-card-inner {
+  border-radius: var(--radius-inner);
+  border-width: var(--border-w);
+  border-style: solid;
+}
+
+.app-btn {
+  border-radius: var(--radius-btn);
+}
+
+.app-med-card {
+  border-radius: var(--radius-inner);
+  border-width: var(--border-w);
+  border-style: solid;
+  box-shadow: var(--shadow-med);
+}
+
+.app-med-card[data-slot="0"] {
+  background-color: var(--med-0-bg);
+  border-color: var(--med-0-border);
+}
+.app-med-card[data-slot="1"] {
+  background-color: var(--med-1-bg);
+  border-color: var(--med-1-border);
+}
+.app-med-card[data-slot="2"] {
+  background-color: var(--med-2-bg);
+  border-color: var(--med-2-border);
+}
+.app-med-card[data-slot="3"] {
+  background-color: var(--med-3-bg);
+  border-color: var(--med-3-border);
+}
+.app-med-card[data-slot="4"] {
+  background-color: var(--med-4-bg);
+  border-color: var(--med-4-border);
+}
+.app-med-card[data-slot="5"] {
+  background-color: var(--med-5-bg);
+  border-color: var(--med-5-border);
+}
+
+.app-med-card[data-taken="true"] {
+  background-color: var(--taken-bg);
+  border-color: var(--taken-border);
 }
 
 /* Senior Mode ergonomic typography & touch target elevation */

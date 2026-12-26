@@ -30,9 +30,15 @@ jobs:
       - name: Build web bundle
         run: npm run build
 
-      - name: Generate Android project with Capacitor
+      - name: Generate Android project with Capacitor & Native Plugins
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --no-save --legacy-peer-deps \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            @capacitor/local-notifications@7 \
+            @capacitor/filesystem@7 \
+            @capacitor/share@7
           npx cap add android
           node --input-type=commonjs -e '
             const fs = require("fs");
@@ -41,8 +47,14 @@ jobs:
             const perms = [
               "android.permission.CAMERA",
               "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
               "android.permission.VIBRATE",
-              "android.permission.POST_NOTIFICATIONS"
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.SCHEDULE_EXACT_ALARM",
+              "android.permission.USE_EXACT_ALARM",
+              "android.permission.USE_FULL_SCREEN_INTENT",
+              "android.permission.WAKE_LOCK",
+              "android.permission.RECEIVE_BOOT_COMPLETED"
             ];
             for (const p of perms) {
               if (!xml.includes(p)) {

@@ -16,6 +16,7 @@ import {
 import type {
   AptetchkaDatabase,
   DiaryEntryType,
+  FamilyMember,
   HealthDiaryEntry,
   SafetyAlert,
 } from '../types/models';
@@ -23,6 +24,7 @@ import { DoctorReportModal } from '../components/DoctorReportModal';
 import { askMedicalAssistant } from '../services/aiClient';
 import { detectRedFlags } from '../utils/safetyEngine';
 import { calculateAdherencePercent } from '../utils/scheduleEngine';
+import { parseVoiceVitals } from '../utils/speechMedicalCorrector';
 import {
   isSpeechRecognitionSupported,
   speakRussian,
@@ -32,6 +34,7 @@ import {
 
 interface AssistantScreenProps {
   db: AptetchkaDatabase;
+  activeMember: FamilyMember;
   safetyAlerts: SafetyAlert[];
   onAppendMessages: (userText: string, assistantText: string, hasWarning: boolean, isEmergency: boolean) => void;
   onAddDiaryEntry: (entry: Omit<HealthDiaryEntry, 'id'>) => void;
@@ -53,6 +56,7 @@ const DIARY_TYPE_LABELS: Record<DiaryEntryType, string> = {
 
 export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   db,
+  activeMember,
   safetyAlerts,
   onAppendMessages,
   onAddDiaryEntry,
@@ -64,6 +68,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const [emergencyReasons, setEmergencyReasons] = useState<string[]>([]);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [listeningChat, setListeningChat] = useState(false);
+  const [listeningDiary, setListeningDiary] = useState(false);
+  const [voiceDiaryHint, setVoiceDiaryHint] = useState<string | null>(null);
 
   // Diary state
   const [diaryRange, setDiaryRange] = useState<7 | 30>(7);
@@ -75,19 +81,30 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const [showReport, setShowReport] = useState(false);
 
   const speechOk = isSpeechRecognitionSupported();
+  const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
 
-  const adherence7 = useMemo(() => calculateAdherencePercent(db.intake_logs, 7), [db.intake_logs]);
+  const memberLogs = useMemo(
+    () => db.intake_logs.filter((l) => !l.member_id || l.member_id === activeMember.id),
+    [db.intake_logs, activeMember.id],
+  );
+
+  const memberDiary = useMemo(
+    () => db.health_diary.filter((e) => !e.member_id || e.member_id === activeMember.id),
+    [db.health_diary, activeMember.id],
+  );
+
+  const adherence7 = useMemo(() => calculateAdherencePercent(memberLogs, 7), [memberLogs]);
   const adherenceRange = useMemo(
-    () => calculateAdherencePercent(db.intake_logs, diaryRange),
-    [db.intake_logs, diaryRange],
+    () => calculateAdherencePercent(memberLogs, diaryRange),
+    [memberLogs, diaryRange],
   );
 
   const bpPoints = useMemo(() => {
     const cutoff = Date.now() - diaryRange * 86_400_000;
-    return db.health_diary
+    return memberDiary
       .filter((e) => e.type === 'bp' && Date.parse(e.recorded_at) >= cutoff)
       .sort((a, b) => Date.parse(a.recorded_at) - Date.parse(b.recorded_at));
-  }, [db.health_diary, diaryRange]);
+  }, [memberDiary, diaryRange]);
 
   const handleSend = async (customText?: string) => {
     const text = (customText ?? input).trim();
@@ -103,10 +120,16 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
     if (!customText) setInput('');
 
     try {
-      const res = await askMedicalAssistant(text, db, db.chat_messages);
+      const res = await askMedicalAssistant(text, db, db.chat_messages, activeMember);
       onAppendMessages(text, res.answer, res.hasWarning, res.isEmergency);
       if (db.settings.voice_readout && res.isEmergency) {
-        speakRussian(res.answer);
+        speakRussian(res.answer, {
+          engine: db.settings.voice_engine,
+          voicePreset: db.settings.voice_preset,
+          speechRate: db.settings.speech_rate,
+          apiBaseUrl: db.settings.api_base_url,
+          demoMode: db.settings.demo_mode,
+        }).catch(() => {});
       }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Ошибка ответа помощника');
@@ -121,8 +144,54 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
     const stop = startRussianVoiceInput(
       (transcript) => setInput(transcript),
       () => setListeningChat(false),
+      {
+        extraVocab,
+        apiBaseUrl: db.settings.api_base_url,
+        demoMode: db.settings.demo_mode,
+      },
     );
     if (!stop) setListeningChat(false);
+  };
+
+  const handleVoiceDiary = () => {
+    if (listeningDiary) return;
+    setListeningDiary(true);
+    setVoiceDiaryHint('Говорите, например: «давление 135 на 85, пульс 72» или «температура 37.2»');
+    const stop = startRussianVoiceInput(
+      (transcript) => {
+        const parsed = parseVoiceVitals(transcript);
+        if (parsed.type === 'bp' && parsed.value_primary) {
+          setEntryType('bp');
+          setValPrimary(String(parsed.value_primary));
+          if (parsed.value_secondary) setValSecondary(String(parsed.value_secondary));
+          if (parsed.pulse) setPulse(String(parsed.pulse));
+          setDiaryNote(parsed.note || transcript);
+          setVoiceDiaryHint(
+            `Распознано давление: ${parsed.value_primary}/${parsed.value_secondary ?? '—'}${parsed.pulse ? `, пульс ${parsed.pulse}` : ''}. Проверьте и сохраните.`,
+          );
+        } else if (parsed.type === 'temp' && parsed.value_primary) {
+          setEntryType('temp');
+          setValPrimary(String(parsed.value_primary));
+          setDiaryNote(parsed.note || transcript);
+          setVoiceDiaryHint(`Распознана температура: ${parsed.value_primary} °C.`);
+        } else if (parsed.type === 'sugar' && parsed.value_primary) {
+          setEntryType('sugar');
+          setValPrimary(String(parsed.value_primary));
+          setDiaryNote(parsed.note || transcript);
+          setVoiceDiaryHint(`Распознан сахар крови: ${parsed.value_primary} ммоль/л.`);
+        } else {
+          setDiaryNote(transcript);
+          setVoiceDiaryHint(`Заметка записана голосом: «${transcript}».`);
+        }
+      },
+      () => setListeningDiary(false),
+      {
+        extraVocab,
+        apiBaseUrl: db.settings.api_base_url,
+        demoMode: db.settings.demo_mode,
+      },
+    );
+    if (!stop) setListeningDiary(false);
   };
 
   const handleSpeakMsg = (id: string, content: string) => {
@@ -132,8 +201,14 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       return;
     }
     setSpeakingId(id);
-    speakRussian(content);
-    window.setTimeout(() => setSpeakingId((prev) => (prev === id ? null : prev)), 9000);
+    speakRussian(content, {
+      engine: db.settings.voice_engine,
+      voicePreset: db.settings.voice_preset,
+      speechRate: db.settings.speech_rate,
+      apiBaseUrl: db.settings.api_base_url,
+      demoMode: db.settings.demo_mode,
+    }).catch(() => {});
+    window.setTimeout(() => setSpeakingId((prev) => (prev === id ? null : prev)), 10000);
   };
 
   const handleAddDiarySubmit = (e: React.FormEvent) => {
@@ -144,11 +219,12 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
     const sNum = entryType === 'bp' ? Number(valSecondary) : undefined;
     const plNum = entryType === 'bp' && pulse ? Number(pulse) : undefined;
 
-    if (entryType === 'bp' && ((pNum >= 180) || (sNum !== undefined && sNum >= 110))) {
+    if (entryType === 'bp' && (pNum >= 180 || (sNum !== undefined && sNum >= 110))) {
       setEmergencyReasons([`зафиксировано высокое давление ${pNum}/${sNum ?? '—'} мм рт. ст.`]);
     }
 
     onAddDiaryEntry({
+      member_id: activeMember.id,
       type: entryType,
       value_primary: entryType === 'symptom' ? 0 : pNum,
       value_secondary: sNum,
@@ -157,6 +233,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       recorded_at: new Date().toISOString(),
     });
     setDiaryNote('');
+    setVoiceDiaryHint(null);
   };
 
   return (
@@ -165,7 +242,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       {emergencyReasons.length > 0 && (
         <section
           role="alert"
-          className="rounded-[20px] bg-[#C94436] text-white p-5 sm:p-6 shadow-lg space-y-4"
+          className="rounded-[20px] bg-[var(--danger)] text-white p-5 sm:p-6 shadow-lg space-y-4"
         >
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-7 h-7 shrink-0 mt-0.5" />
@@ -182,14 +259,14 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           <div className="flex flex-wrap gap-3">
             <a
               href="tel:103"
-              className="senior-btn min-h-[52px] px-6 rounded-2xl bg-white text-[#C94436] font-bold inline-flex items-center gap-2"
+              className="senior-btn min-h-[52px] px-6 rounded-2xl bg-white text-[#B23326] font-bold inline-flex items-center gap-2"
             >
               <PhoneCall className="w-5 h-5" />
               <span>Позвонить 103 (Скорая)</span>
             </a>
             <a
               href="tel:112"
-              className="senior-btn min-h-[52px] px-6 rounded-2xl bg-[#1C2421] text-white font-bold inline-flex items-center gap-2"
+              className="senior-btn min-h-[52px] px-6 rounded-2xl bg-[#111917] text-white font-bold inline-flex items-center gap-2"
             >
               <PhoneCall className="w-5 h-5" />
               <span>Позвонить 112</span>
@@ -208,15 +285,17 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       )}
 
       {/* Header & Sub-tab Selector */}
-      <div className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-[#1C2421]">Помощник и дневник</h1>
-          <p className="text-sm text-[#52605A] mt-0.5">
-            Советчик учитывает ваши курсы и аптечку, не ставит диагнозы и напоминает о безопасности.
+          <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+            Помощник и дневник · {activeMember.name}
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Работает даже без интернета: учитывает курсы профиля «{activeMember.name}», аптечку и базу совместимости.
           </p>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] self-start sm:self-auto" role="tablist">
+        <div className="inline-flex p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] self-start sm:self-auto" role="tablist">
           <button
             type="button"
             role="tab"
@@ -224,8 +303,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             onClick={() => setSubTab('chat')}
             className={`min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
               subTab === 'chat'
-                ? 'bg-white text-[#1C2421] shadow-xs'
-                : 'text-[#52605A] hover:text-[#1C2421]'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             Умный советчик
@@ -237,8 +316,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             onClick={() => setSubTab('diary')}
             className={`min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
               subTab === 'diary'
-                ? 'bg-white text-[#1C2421] shadow-xs'
-                : 'text-[#52605A] hover:text-[#1C2421]'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             Дневник и PDF-отчёт
@@ -251,8 +330,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Quick Prompts + SafetyEngine Status */}
           <aside className="lg:col-span-4 space-y-4">
-            <div className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 space-y-3">
-              <h2 className="font-display font-bold text-base text-[#1C2421]">Быстрые вопросы</h2>
+            <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 space-y-3">
+              <h2 className="font-display font-bold text-base text-[var(--text-primary)]">Быстрые вопросы</h2>
               <div className="space-y-2">
                 {QUICK_PROMPTS.map((q) => (
                   <button
@@ -260,7 +339,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     type="button"
                     disabled={sending}
                     onClick={() => handleSend(q)}
-                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#FAF8F5] hover:bg-[#E7F4EE] border border-[#E6E1D8] text-left text-sm font-medium text-[#1C2421] transition-colors"
+                    className="app-btn w-full min-h-[46px] px-3.5 py-2.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-left text-sm font-medium text-[var(--text-primary)] transition-colors"
                   >
                     {q}
                   </button>
@@ -268,15 +347,15 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               </div>
             </div>
 
-            <div className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 space-y-3">
-              <div className="flex items-center gap-2 text-[#2E7D5B]">
+            <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 space-y-3">
+              <div className="flex items-center gap-2 text-[var(--accent-text)]">
                 <ShieldCheck className="w-5 h-5" />
-                <h2 className="font-display font-bold text-base text-[#1C2421]">
+                <h2 className="font-display font-bold text-base text-[var(--text-primary)]">
                   Автопроверка безопасности
                 </h2>
               </div>
               {safetyAlerts.length === 0 ? (
-                <p className="text-sm text-[#52605A]">
+                <p className="text-sm text-[var(--text-secondary)]">
                   Дублей по действующему веществу (МНН) и критических конфликтов среди активных курсов не найдено.
                 </p>
               ) : (
@@ -284,15 +363,15 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                   {safetyAlerts.map((alert) => (
                     <li
                       key={alert.id}
-                      className={`rounded-xl p-3 text-sm ${
+                      className={`rounded-xl p-3 text-sm border ${
                         alert.severity === 'critical'
-                          ? 'bg-[#FDECE9] text-[#1C2421] border border-[#EABAB4]'
-                          : 'bg-[#FDF2E3] text-[#1C2421] border border-[#E6CFA8]'
+                          ? 'bg-[var(--danger-soft)] text-[var(--text-primary)] border-[var(--danger-border)]'
+                          : 'bg-[var(--warn-soft)] text-[var(--text-primary)] border-[var(--warn-border)]'
                       }`}
                     >
                       <p
                         className={`font-semibold ${
-                          alert.severity === 'critical' ? 'text-[#C94436]' : 'text-[#9C5C0A]'
+                          alert.severity === 'critical' ? 'text-[var(--danger-text)]' : 'text-[var(--warn-text)]'
                         }`}
                       >
                         {alert.title}
@@ -306,7 +385,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           </aside>
 
           {/* Right: Chat Feed & Composer */}
-          <section className="lg:col-span-8 rounded-[20px] bg-white border border-[#E6E1D8] flex flex-col min-h-[520px]">
+          <section className="lg:col-span-8 app-card bg-[var(--bg-surface)] border-[var(--border-soft)] flex flex-col min-h-[520px]">
             <div className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[520px]">
               {db.chat_messages.map((msg) => {
                 const isUser = msg.role === 'user';
@@ -319,27 +398,27 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     <div
                       className={`max-w-[88%] rounded-2xl px-4 py-3.5 space-y-2 ${
                         isUser
-                          ? 'bg-[#2E7D5B] text-white'
+                          ? 'bg-[var(--accent)] text-[var(--accent-btn-text)]'
                           : msg.is_emergency
-                            ? 'bg-[#FDECE9] border border-[#C94436] text-[#1C2421]'
+                            ? 'bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--text-primary)]'
                             : msg.has_warning
-                              ? 'bg-[#FDF2E3] border border-[#E6CFA8] text-[#1C2421]'
-                              : 'bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]'
+                              ? 'bg-[var(--warn-soft)] border border-[var(--warn-border)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]'
                       }`}
                     >
                       <p className="whitespace-pre-line text-sm sm:text-base leading-relaxed">
                         {msg.content}
                       </p>
                       {!isUser && (
-                        <div className="flex items-center justify-between pt-1">
-                          <span className="text-[11px] text-[#52605A]">
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <span className="text-[11px] text-[var(--text-secondary)]">
                             Справочная информация · Не заменяет консультацию врача
                           </span>
                           <button
                             type="button"
                             onClick={() => handleSpeakMsg(msg.id, msg.content)}
                             aria-label="Озвучить ответ помощника"
-                            className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-[#2E7D5B] hover:bg-white/70 inline-flex items-center gap-1.5 shrink-0"
+                            className="min-h-[36px] px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--bg-surface)] inline-flex items-center gap-1.5 shrink-0"
                           >
                             {isSpeaking ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                             <span>{isSpeaking ? 'Стоп' : 'Озвучить'}</span>
@@ -351,13 +430,13 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                 );
               })}
               {sending && (
-                <div className="flex items-center gap-2 text-sm text-[#52605A]">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#2E7D5B]" />
+                <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)]" />
                   <span>Помощник проверяет вашу аптечку и готовит ответ...</span>
                 </div>
               )}
               {chatError && (
-                <p className="text-sm font-semibold text-[#C94436]">{chatError}</p>
+                <p className="text-sm font-semibold text-[var(--danger-text)]">{chatError}</p>
               )}
             </div>
 
@@ -366,7 +445,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                 e.preventDefault();
                 handleSend();
               }}
-              className="p-4 border-t border-[#E6E1D8] flex items-center gap-2"
+              className="p-4 border-t border-[var(--border-soft)] flex items-center gap-2"
             >
               {speechOk && (
                 <button
@@ -375,8 +454,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                   aria-label="Задать вопрос голосом"
                   className={`min-h-[48px] min-w-[48px] px-3 rounded-2xl border font-semibold transition-colors flex items-center justify-center ${
                     listeningChat
-                      ? 'bg-[#C94436] text-white border-[#C94436]'
-                      : 'bg-[#FAF8F5] text-[#1C2421] border-[#E6E1D8] hover:bg-[#EFEAE0]'
+                      ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                      : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                 >
                   {listeningChat ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -391,13 +470,13 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="Спросите про лекарства, еду или симптомы..."
-                className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421] focus:outline-none focus:border-[#2E7D5B]"
+                className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
               />
               <button
                 type="submit"
                 disabled={sending || !input.trim()}
                 aria-label="Отправить вопрос"
-                className="senior-btn min-h-[48px] px-5 rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] disabled:opacity-50 text-white font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+                className="senior-btn min-h-[48px] px-5 rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-btn-text)] font-semibold inline-flex items-center gap-2 whitespace-nowrap"
               >
                 <Send className="w-4 h-4" />
                 <span className="hidden sm:inline">Спросить</span>
@@ -413,12 +492,35 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           {/* Entry Form */}
           <form
             onSubmit={handleAddDiarySubmit}
-            className="lg:col-span-5 rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 space-y-4"
+            className="lg:col-span-5 rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 space-y-4"
           >
-            <div className="flex items-center gap-2">
-              <Activity className="w-5 h-5 text-[#2E7D5B]" />
-              <h2 className="font-display text-lg font-bold text-[#1C2421]">Новый замер</h2>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-5 h-5 text-[var(--accent-text)]" />
+                <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">Новый замер</h2>
+              </div>
+              {speechOk && (
+                <button
+                  type="button"
+                  onClick={handleVoiceDiary}
+                  aria-label="Надиктовать замер голосом"
+                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                    listeningDiary
+                      ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                      : 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)] hover:opacity-90'
+                  }`}
+                >
+                  {listeningDiary ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  <span>{listeningDiary ? 'Слушаю...' : 'Надиктовать'}</span>
+                </button>
+              )}
             </div>
+
+            {voiceDiaryHint && (
+              <p className="text-xs font-medium text-[var(--accent-text)] bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-xl px-3 py-2">
+                {voiceDiaryHint}
+              </p>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               {(Object.keys(DIARY_TYPE_LABELS) as DiaryEntryType[]).map((t) => (
@@ -438,8 +540,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                   }}
                   className={`min-h-[44px] px-3 py-2 rounded-xl text-sm font-semibold border transition-colors ${
                     entryType === t
-                      ? 'bg-[#E7F4EE] border-[#2E7D5B] text-[#1C2421]'
-                      : 'bg-[#FAF8F5] border-[#E6E1D8] text-[#52605A]'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
+                      : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
                   }`}
                 >
                   {DIARY_TYPE_LABELS[t]}
@@ -450,7 +552,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             {entryType === 'bp' && (
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label htmlFor="bp-sys" className="block text-xs font-medium text-[#52605A] mb-1">
+                  <label htmlFor="bp-sys" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                     Верхнее
                   </label>
                   <input
@@ -458,11 +560,11 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     type="number"
                     value={valPrimary}
                     onChange={(e) => setValPrimary(e.target.value)}
-                    className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                    className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
                   />
                 </div>
                 <div>
-                  <label htmlFor="bp-dia" className="block text-xs font-medium text-[#52605A] mb-1">
+                  <label htmlFor="bp-dia" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                     Нижнее
                   </label>
                   <input
@@ -470,11 +572,11 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     type="number"
                     value={valSecondary}
                     onChange={(e) => setValSecondary(e.target.value)}
-                    className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                    className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
                   />
                 </div>
                 <div>
-                  <label htmlFor="bp-pulse" className="block text-xs font-medium text-[#52605A] mb-1">
+                  <label htmlFor="bp-pulse" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                     Пульс
                   </label>
                   <input
@@ -482,7 +584,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     type="number"
                     value={pulse}
                     onChange={(e) => setPulse(e.target.value)}
-                    className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                    className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
                   />
                 </div>
               </div>
@@ -490,7 +592,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
 
             {(entryType === 'temp' || entryType === 'sugar') && (
               <div>
-                <label htmlFor="diary-val" className="block text-xs font-medium text-[#52605A] mb-1">
+                <label htmlFor="diary-val" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                   {entryType === 'temp' ? 'Температура (°C)' : 'Сахар крови (ммоль/л)'}
                 </label>
                 <input
@@ -498,13 +600,13 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                   type="text"
                   value={valPrimary}
                   onChange={(e) => setValPrimary(e.target.value)}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
                 />
               </div>
             )}
 
             <div>
-              <label htmlFor="diary-note" className="block text-xs font-medium text-[#52605A] mb-1">
+              <label htmlFor="diary-note" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 Заметка или самочувствие
               </label>
               <input
@@ -513,13 +615,13 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                 value={diaryNote}
                 onChange={(e) => setDiaryNote(e.target.value)}
                 placeholder="Например: утром после завтрака, спокойное состояние"
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
               />
             </div>
 
             <button
               type="submit"
-              className="senior-btn w-full min-h-[48px] rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold inline-flex items-center justify-center gap-2"
+              className="senior-btn w-full min-h-[48px] rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2"
             >
               <Plus className="w-5 h-5" />
               <span>Сохранить запись</span>
@@ -528,19 +630,19 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
 
           {/* Chart + Adherence + Doctor Report */}
           <div className="lg:col-span-7 space-y-5">
-            <section className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 space-y-4">
+            <section className="rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-[#1C2421]">
+                  <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
                     Динамика давления и дисциплина приёма
                   </h2>
-                  <p className="text-sm text-[#52605A]">
+                  <p className="text-sm text-[var(--text-secondary)]">
                     Соблюдение графика за {diaryRange} дн.:{' '}
-                    <strong className="font-mono-num text-[#2E7D5B]">{adherenceRange}%</strong>
+                    <strong className="font-mono-num text-[var(--accent-text)]">{adherenceRange}%</strong>
                   </p>
                 </div>
 
-                <div className="inline-flex p-1 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8]">
+                <div className="inline-flex p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]">
                   {([7, 30] as const).map((days) => (
                     <button
                       key={days}
@@ -548,8 +650,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                       onClick={() => setDiaryRange(days)}
                       className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold ${
                         diaryRange === days
-                          ? 'bg-white text-[#1C2421] shadow-xs'
-                          : 'text-[#52605A]'
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                          : 'text-[var(--text-secondary)]'
                       }`}
                     >
                       {days} дней
@@ -560,27 +662,26 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
 
               {/* Minimalist SVG Chart */}
               {bpPoints.length < 2 ? (
-                <div className="rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-6 text-center text-sm text-[#52605A]">
-                  Добавьте минимум 2 замера давления, чтобы увидеть график динамики.
+                <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-6 text-center text-sm text-[var(--text-secondary)]">
+                  Добавьте минимум 2 замера давления для «{activeMember.name}», чтобы увидеть график динамики.
                 </div>
               ) : (
-                <div className="rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-4">
+                <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-4">
                   <svg viewBox="0 0 520 180" className="w-full h-44" role="img" aria-label="График артериального давления">
                     {[60, 100, 140, 180].map((val) => {
                       const y = 160 - ((val - 50) / 140) * 140;
                       return (
                         <g key={val}>
-                          <line x1="36" y1={y} x2="504" y2={y} stroke="#E6E1D8" strokeDasharray="3 3" />
-                          <text x="6" y={y + 4} fontSize="10" fill="#52605A" className="font-mono-num">
+                          <line x1="36" y1={y} x2="504" y2={y} stroke="var(--border-soft)" strokeDasharray="3 3" />
+                          <text x="6" y={y + 4} fontSize="10" fill="var(--text-secondary)" className="font-mono-num">
                             {val}
                           </text>
                         </g>
                       );
                     })}
-                    {/* Systolic line */}
                     <polyline
                       fill="none"
-                      stroke="#2E7D5B"
+                      stroke="var(--accent)"
                       strokeWidth="3"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -592,10 +693,9 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                         })
                         .join(' ')}
                     />
-                    {/* Diastolic line */}
                     <polyline
                       fill="none"
-                      stroke="#C97A16"
+                      stroke="var(--warn)"
                       strokeWidth="2.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -608,21 +708,20 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                         })
                         .join(' ')}
                     />
-                    {/* Points */}
                     {bpPoints.map((pt, i) => {
                       const x = 44 + (i / Math.max(1, bpPoints.length - 1)) * 452;
                       const ySys = 160 - ((Math.min(190, Math.max(50, pt.value_primary)) - 50) / 140) * 140;
                       const yDia = 160 - ((Math.min(190, Math.max(50, pt.value_secondary ?? 80)) - 50) / 140) * 140;
                       return (
                         <g key={pt.id}>
-                          <circle cx={x} cy={ySys} r="4.5" fill="#2E7D5B" stroke="#FFFFFF" strokeWidth="1.5" />
-                          <circle cx={x} cy={yDia} r="4" fill="#C97A16" stroke="#FFFFFF" strokeWidth="1.5" />
+                          <circle cx={x} cy={ySys} r="4.5" fill="var(--accent)" stroke="var(--bg-surface)" strokeWidth="1.5" />
+                          <circle cx={x} cy={yDia} r="4" fill="var(--warn)" stroke="var(--bg-surface)" strokeWidth="1.5" />
                         </g>
                       );
                     })}
                   </svg>
-                  <div className="flex items-center justify-between text-xs text-[#52605A] mt-2 px-1">
-                    <span>Зелёная линия — верхнее (систолическое) · Янтарная — нижнее</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)] mt-2 px-1">
+                    <span>Основная линия — верхнее · Янтарная — нижнее</span>
                     <span className="font-mono-num">За 7 дн. дисциплина: {adherence7}%</span>
                   </div>
                 </div>
@@ -631,7 +730,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setShowReport(true)}
-                className="senior-btn w-full min-h-[50px] px-5 rounded-2xl bg-[#1C2421] hover:bg-[#2F3B36] text-white font-semibold inline-flex items-center justify-center gap-2"
+                className="senior-btn w-full min-h-[50px] px-5 rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2"
               >
                 <FileDown className="w-5 h-5" />
                 <span>Сформировать PDF-отчёт для врача</span>
@@ -639,19 +738,19 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             </section>
 
             {/* Recent Diary Entries */}
-            <section className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 space-y-3">
-              <h3 className="font-display font-bold text-base text-[#1C2421]">
-                Последние записи ({db.health_diary.length})
+            <section className="rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 space-y-3">
+              <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
+                Последние записи ({memberDiary.length})
               </h3>
-              <div className="divide-y divide-[#E6E1D8]">
-                {db.health_diary
+              <div className="divide-y divide-[var(--border-soft)]">
+                {memberDiary
                   .slice()
                   .sort((a, b) => Date.parse(b.recorded_at) - Date.parse(a.recorded_at))
                   .slice(0, 8)
                   .map((entry) => (
                     <div key={entry.id} className="py-3 flex items-center justify-between gap-3">
                       <div>
-                        <p className="font-semibold text-[#1C2421] text-sm sm:text-base">
+                        <p className="font-semibold text-[var(--text-primary)] text-sm sm:text-base">
                           {entry.type === 'bp' && (
                             <span className="font-mono-num">
                               {entry.value_primary}/{entry.value_secondary} мм рт. ст.
@@ -666,9 +765,9 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                           )}
                           {entry.type === 'symptom' && <span>Самочувствие</span>}
                         </p>
-                        <p className="text-sm text-[#52605A]">{entry.note}</p>
+                        <p className="text-sm text-[var(--text-secondary)]">{entry.note}</p>
                       </div>
-                      <span className="text-xs font-mono-num text-[#52605A] shrink-0">
+                      <span className="text-xs font-mono-num text-[var(--text-secondary)] shrink-0">
                         {new Date(entry.recorded_at).toLocaleString('ru-RU', {
                           day: '2-digit',
                           month: '2-digit',
@@ -687,6 +786,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       {showReport && (
         <DoctorReportModal
           db={db}
+          member={activeMember}
           periodDays={diaryRange}
           onClose={() => setShowReport(false)}
         />

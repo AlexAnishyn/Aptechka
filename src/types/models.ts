@@ -20,6 +20,86 @@ export type DayPeriod = 'morning' | 'day' | 'evening' | 'night';
 
 export type DiaryEntryType = 'bp' | 'temp' | 'sugar' | 'symptom';
 
+export type ThemeMode = 'light' | 'dark';
+
+export type ThemeStyle =
+  | 'mosaic'
+  | 'apple'
+  | 'material'
+  | 'neobrutal'
+  | 'editorial'
+  | 'contrast';
+
+export type VoiceEngine = 'ai_natural' | 'device_offline';
+
+export type VoicePresetId =
+  | 'kore_warm'
+  | 'zephyr_soft'
+  | 'puck_friendly'
+  | 'charon_calm'
+  | 'fenrir_doctor';
+
+export type ConditionStatus = 'chronic' | 'active' | 'remission' | 'past';
+
+export type ConditionSource = 'manual' | 'voice' | 'document_photo' | 'prescription' | 'diary';
+
+export interface MedicalCondition {
+  id: string;
+  member_id: string;
+  name: string;
+  icd_code?: string;
+  status: ConditionStatus;
+  diagnosed_date?: string;
+  doctor_info?: string;
+  source: ConditionSource;
+  notes?: string;
+  created_at: string;
+}
+
+export interface ExtractedDiagnosisCandidate {
+  name: string;
+  icd_code?: string;
+  status: ConditionStatus;
+  notes?: string;
+  confidence: number;
+}
+
+export interface DiagnosisExtractionResult {
+  diagnoses: ExtractedDiagnosisCandidate[];
+  allergies: string[];
+  doctor_info?: string;
+  date_issued?: string;
+  summary?: string;
+}
+
+export type MemberRelation =
+  | 'self'
+  | 'spouse'
+  | 'mother'
+  | 'father'
+  | 'grandmother'
+  | 'grandfather'
+  | 'child'
+  | 'relative'
+  | 'ward';
+
+export interface FamilyMember {
+  id: string;
+  name: string;
+  relation: MemberRelation;
+  birth_year: number | null;
+  blood_type?: string;
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  oms_policy?: string;
+  chronic_conditions: string;
+  allergies: string;
+  doctor_notes?: string;
+  phone?: string;
+  avatar_color: string;
+  created_at: string;
+}
+
 export interface SimpleGuide {
   purpose: string;
   with_food: string;
@@ -45,11 +125,13 @@ export interface Medication {
   indications: string;
   simple_guide: SimpleGuide;
   storage_notes?: string;
+  owner_member_id?: string; // undefined = shared household pharmacy
   created_at: string;
 }
 
 export interface Course {
   id: string;
+  member_id?: string; // defaults to primary member
   medication_id: string;
   prescription_id?: string;
   dose_amount: number;
@@ -65,9 +147,10 @@ export interface Course {
 
 export interface IntakeLog {
   id: string;
+  member_id?: string;
   course_id: string;
   medication_id: string;
-  scheduled_at: string; // ISO date-time or YYYY-MM-DDTHH:mm
+  scheduled_at: string; // YYYY-MM-DDTHH:mm
   taken_at?: string;
   status: IntakeStatus;
   snoozed_until?: string;
@@ -76,6 +159,7 @@ export interface IntakeLog {
 
 export interface Prescription {
   id: string;
+  member_id?: string;
   title: string;
   doctor_info: string;
   date_issued: string;
@@ -87,6 +171,7 @@ export interface Prescription {
 
 export interface HealthDiaryEntry {
   id: string;
+  member_id?: string;
   type: DiaryEntryType;
   value_primary: number;
   value_secondary?: number;
@@ -97,6 +182,7 @@ export interface HealthDiaryEntry {
 
 export interface ChatMessage {
   id: string;
+  member_id?: string;
   role: 'user' | 'assistant';
   content: string;
   has_warning: boolean;
@@ -122,11 +208,17 @@ export interface CareSettings {
 
 export interface AppSettings {
   senior_mode: boolean;
+  theme_mode: ThemeMode;
+  theme_style: ThemeStyle;
+  voice_engine: VoiceEngine;
+  voice_preset: VoicePresetId;
+  speech_rate: number; // 0.85 | 1.0 | 1.15
   voice_readout: boolean;
   fullscreen_alarm_override: boolean;
   low_stock_threshold: number;
   expiry_warning_days: number;
   demo_mode: boolean;
+  api_base_url: string;
   onboarding_completed: boolean;
   care: CareSettings;
 }
@@ -162,6 +254,7 @@ export interface PrescriptionScanResult {
   doctor_info?: string | null;
   date_issued?: string | null;
   overall_notes?: string;
+  detected_diagnoses?: ExtractedDiagnosisCandidate[];
   prescribed_items: PrescribedItemDraft[];
   safety_warnings: string[];
 }
@@ -178,12 +271,15 @@ export interface SafetyAlert {
 export interface AptetchkaDatabase {
   version: number;
   exported_at?: string;
+  active_member_id: string;
+  family_members: FamilyMember[];
   profile: UserProfile;
   settings: AppSettings;
   medications: Medication[];
   courses: Course[];
   intake_logs: IntakeLog[];
   prescriptions: Prescription[];
+  medical_conditions: MedicalCondition[];
   health_diary: HealthDiaryEntry[];
   chat_messages: ChatMessage[];
 }

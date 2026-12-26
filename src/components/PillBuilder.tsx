@@ -26,7 +26,7 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
   const showSecondaryColor = formType === 'capsule';
 
   return (
-    <div className="rounded-2xl border border-[#E6E1D8] bg-[#FAF8F5] p-4 space-y-4">
+    <div className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] p-4 space-y-4">
       <div className="flex items-center gap-4">
         <PillAvatar
           formType={formType}
@@ -34,18 +34,18 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
           colorSecondary={colorSecondary}
           hasScoreLine={hasScoreLine}
           size={76}
-          className="bg-white shadow-xs"
+          className="bg-[var(--bg-surface)] shadow-xs"
         />
         <div>
-          <p className="font-display font-bold text-[#1C2421]">Внешний вид препарата</p>
-          <p className="text-sm text-[#52605A]">
+          <p className="font-display font-bold text-[var(--text-primary)]">Внешний вид препарата</p>
+          <p className="text-sm text-[var(--text-secondary)]">
             Подберите форму и цвет, чтобы легко узнавать лекарство глазами.
           </p>
         </div>
       </div>
 
       <div>
-        <p className="text-sm font-medium text-[#1C2421] mb-2">Форма выпуска (12 видов)</p>
+        <p className="text-sm font-medium text-[var(--text-primary)] mb-2">Форма выпуска (12 видов)</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {PILL_FORM_OPTIONS.map((opt) => {
             const active = formType === opt.value;
@@ -63,8 +63,8 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
                 }
                 className={`min-h-[44px] px-3 py-2 rounded-xl text-left text-sm font-medium transition-colors border flex items-center gap-2 ${
                   active
-                    ? 'bg-[#E7F4EE] border-[#2E7D5B] text-[#1C2421]'
-                    : 'bg-white border-[#E6E1D8] text-[#52605A] hover:border-[#2E7D5B]/50'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
                 }`}
               >
                 <PillAvatar
@@ -83,7 +83,7 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
       </div>
 
       <div>
-        <p className="text-sm font-medium text-[#1C2421] mb-2">
+        <p className="text-sm font-medium text-[var(--text-primary)] mb-2">
           {showSecondaryColor ? 'Цвет левой половины капсулы' : 'Основной цвет'}
         </p>
         <div className="flex flex-wrap gap-2">
@@ -104,7 +104,9 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
                   })
                 }
                 className={`w-10 h-10 rounded-xl border-2 transition-transform ${
-                  selected ? 'border-[#2E7D5B] scale-110 ring-2 ring-[#2E7D5B]/30' : 'border-[#D8D2C8]'
+                  selected
+                    ? 'border-[var(--accent)] scale-110 ring-2 ring-[var(--accent)]/35'
+                    : 'border-[var(--border-strong)]'
                 }`}
                 style={{ backgroundColor: c.hex }}
               />
@@ -115,7 +117,7 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
 
       {showSecondaryColor && (
         <div>
-          <p className="text-sm font-medium text-[#1C2421] mb-2">Цвет правой половины капсулы</p>
+          <p className="text-sm font-medium text-[var(--text-primary)] mb-2">Цвет правой половины капсулы</p>
           <div className="flex flex-wrap gap-2">
             {PILL_PALETTE.map((c) => {
               const selected = colorSecondary.toUpperCase() === c.hex.toUpperCase();
@@ -134,7 +136,9 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
                     })
                   }
                   className={`w-10 h-10 rounded-xl border-2 transition-transform ${
-                    selected ? 'border-[#2E7D5B] scale-110 ring-2 ring-[#2E7D5B]/30' : 'border-[#D8D2C8]'
+                    selected
+                      ? 'border-[var(--accent)] scale-110 ring-2 ring-[var(--accent)]/35'
+                      : 'border-[var(--border-strong)]'
                   }`}
                   style={{ backgroundColor: c.hex }}
                 />
@@ -157,9 +161,9 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
                 has_score_line: e.target.checked,
               })
             }
-            className="w-5 h-5 accent-[#2E7D5B] rounded"
+            className="w-5 h-5 accent-[var(--accent)] rounded"
           />
-          <span className="text-sm font-medium text-[#1C2421]">
+          <span className="text-sm font-medium text-[var(--text-primary)]">
             Есть разделительная риска на таблетке
           </span>
         </label>

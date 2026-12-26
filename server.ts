@@ -12,6 +12,18 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '25mb' }));
 
+// Allow Capacitor APK (https://localhost) to talk to hosted server.ts
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -22,6 +34,16 @@ function getAiClient(): GoogleGenAI | null {
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 }
+
+// Dedicated v1beta client for gemini-3.8-flash-lite-tts & gemini-3.5-transcribe
+const audioAi =
+  process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    ? new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        apiVersion: 'v1beta',
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      })
+    : null;
 
 function stripDataUrlPrefix(dataUrl: string): { mimeType: string; base64: string } {
   const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
@@ -100,6 +122,20 @@ const PRESCRIPTION_SCAN_SCHEMA = {
     doctor_info: { type: 'string' },
     date_issued: { type: 'string' },
     overall_notes: { type: 'string' },
+    detected_diagnoses: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          icd_code: { type: 'string' },
+          status: { type: 'string', enum: ['chronic', 'active', 'remission', 'past'] },
+          notes: { type: 'string' },
+          confidence: { type: 'number' },
+        },
+        required: ['name', 'status', 'confidence'],
+      },
+    },
     prescribed_items: {
       type: 'array',
       items: {
@@ -135,6 +171,54 @@ const PRESCRIPTION_SCAN_SCHEMA = {
     safety_warnings: { type: 'array', items: { type: 'string' } },
   },
   required: ['prescribed_items', 'safety_warnings'],
+};
+
+const DIAGNOSIS_EXTRACTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    diagnoses: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Название диагноза на понятном русском языке' },
+          icd_code: { type: 'string', description: 'Код МКБ-10, если понятен (например I10, K29)' },
+          status: { type: 'string', enum: ['chronic', 'active', 'remission', 'past'] },
+          notes: { type: 'string', description: 'Краткое уточнение от врача' },
+          confidence: { type: 'number' },
+        },
+        required: ['name', 'status', 'confidence'],
+      },
+    },
+    allergies: { type: 'array', items: { type: 'string' } },
+    doctor_info: { type: 'string' },
+    date_issued: { type: 'string' },
+    summary: { type: 'string' },
+  },
+  required: ['diagnoses', 'allergies'],
+};
+
+const TTS_VOICE_PRESETS: Record<string, { voice: string; style: string }> = {
+  kore_warm: {
+    voice: 'Kore',
+    style: 'Warm, caring, clear Russian female nurse speaking kindly and patiently',
+  },
+  zephyr_soft: {
+    voice: 'Zephyr',
+    style: 'Gentle, light, reassuring Russian female assistant with soft natural intonation',
+  },
+  puck_friendly: {
+    voice: 'Puck',
+    style: 'Friendly, bright, clear Russian male assistant speaking with encouraging tone',
+  },
+  charon_calm: {
+    voice: 'Charon',
+    style: 'Calm, deep, steady Russian male voice speaking unhurriedly and reassuringly',
+  },
+  fenrir_doctor: {
+    voice: 'Fenrir',
+    style: 'Articulate, crisp Russian male broadcaster with very clear diction for seniors',
+  },
 };
 
 app.get('/api/ai/health', (_req, res) => {
@@ -295,6 +379,167 @@ app.post('/api/ai/chat', async (req, res) => {
     res.json({ answer });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Ошибка обращения к помощнику';
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/ai/tts', async (req, res) => {
+  if (!audioAi) {
+    res.status(503).json({ error: 'ИИ-озвучка недоступна на сервере.', code: 'AI_UNAVAILABLE' });
+    return;
+  }
+
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 800) : '';
+    const presetKey = typeof req.body?.voicePreset === 'string' ? req.body.voicePreset : 'kore_warm';
+    const speechRate = typeof req.body?.speechRate === 'number' ? req.body.speechRate : 1.0;
+
+    if (!text) {
+      res.status(400).json({ error: 'Пустой текст для озвучки.' });
+      return;
+    }
+
+    const preset = TTS_VOICE_PRESETS[presetKey] || TTS_VOICE_PRESETS.kore_warm;
+    const paceCue =
+      speechRate <= 0.9
+        ? 'Speak slowly and unhurriedly with clear pauses.'
+        : speechRate >= 1.1
+          ? 'Speak at a brisk, natural conversational pace.'
+          : 'Speak at a comfortable, clear natural pace.';
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: `${preset.style}. ${paceCue}`,
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: 'ru-RU',
+            voice: preset.voice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'Не удалось синтезировать речь.' });
+      return;
+    }
+
+    res.json({
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка синтеза речи';
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/ai/extract-diagnoses', async (req, res) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ИИ-сервис не настроен на сервере. Используется локальное распознавание.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const image = typeof req.body?.image === 'string' ? req.body.image : '';
+    if (!text && !image) {
+      res.status(400).json({ error: 'Передайте текст заключения или фотографию выписки.' });
+      return;
+    }
+
+    const inputParts: Array<
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'text'; text: string }
+    > = [];
+
+    if (image) {
+      const { mimeType, base64 } = stripDataUrlPrefix(image);
+      inputParts.push({ type: 'image', mime_type: mimeType, data: base64 });
+    }
+
+    inputParts.push({
+      type: 'text',
+      text: `${
+        text ? `Текст от пациента или из врачебного документа:\n${text}\n\n` : ''
+      }Извлеки все упомянутые заболевания/диагнозы, коды МКБ-10 (если очевидны), статус (chronic — хроническое, active — текущее/острое, remission — ремиссия, past — перенесённое), аллергии и данные врача. Ответь строго в JSON по схеме на русском языке без эмодзи. Не придумывай болезни, которых нет в источнике.`,
+    });
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputParts,
+      system_instruction:
+        'Ты точный медицинский регистратор, который аккуратно переносит диагнозы и аллергии из выписок врача, рецептов и голосовой диктовки в электронную медицинскую карточку пациента. Без эмодзи, только проверенные факты из документа.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: DIAGNOSIS_EXTRACTION_SCHEMA,
+      },
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim() || '{"diagnoses":[],"allergies":[]}';
+    res.json(JSON.parse(raw));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка извлечения диагнозов';
+    res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/ai/transcribe', async (req, res) => {
+  if (!audioAi) {
+    res.status(503).json({ error: 'ИИ-распознавание речи недоступно на сервере.', code: 'AI_UNAVAILABLE' });
+    return;
+  }
+
+  try {
+    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/webm';
+    if (!audioBase64) {
+      res.status(400).json({ error: 'Не передана аудиозапись.' });
+      return;
+    }
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: 'text',
+          text: 'Точно расшифруй русскую речь пациента. Исправляй возможные оговорки в названиях российских лекарств (Амлодипин, Кардиомагнил, Омепразол, Аторвастатин, Бисопролол, Парацетамол, Ибупрофен, Метформин) и записывай показатели давления цифрами (например: 135/85). Верни только чистый распознанный текст без пояснений.',
+        },
+      ],
+      store: false,
+    });
+
+    res.json({
+      text: interaction.output_text?.trim() || '',
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка распознавания речи';
     res.status(502).json({ error: message });
   }
 });

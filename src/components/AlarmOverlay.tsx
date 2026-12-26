@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BellRing, Check, Clock, Volume2, VolumeX, X } from 'lucide-react';
-import type { ScheduledDoseItem } from '../types/models';
+import type { ScheduledDoseItem, VoiceEngine, VoicePresetId } from '../types/models';
 import { PillAvatar } from './PillAvatar';
 import { MEAL_LABELS } from '../utils/scheduleEngine';
 import {
@@ -13,6 +13,11 @@ import {
 interface AlarmOverlayProps {
   dose: ScheduledDoseItem;
   voiceReadout: boolean;
+  voiceEngine?: VoiceEngine;
+  voicePreset?: VoicePresetId;
+  speechRate?: number;
+  apiBaseUrl?: string;
+  demoMode?: boolean;
   onConfirmTaken: () => void;
   onSnooze: () => void;
   onClose: () => void;
@@ -21,6 +26,11 @@ interface AlarmOverlayProps {
 export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
   dose,
   voiceReadout,
+  voiceEngine,
+  voicePreset,
+  speechRate,
+  apiBaseUrl,
+  demoMode,
   onConfirmTaken,
   onSnooze,
   onClose,
@@ -40,24 +50,30 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
           formType: dose.medication.form_type,
           mealRelation: dose.course.meal_relation,
         });
-        speakRussian(`Напоминание о приёме лекарства. ${announcement}`);
+        speakRussian(`Напоминание о приёме лекарства. ${announcement}`, {
+          engine: voiceEngine,
+          voicePreset,
+          speechRate,
+          apiBaseUrl,
+          demoMode,
+        }).catch(() => {});
       }
     }
     return () => {
       stopChime();
       stopSpeaking();
     };
-  }, [dose, voiceReadout, muted]);
+  }, [dose, voiceReadout, voiceEngine, voicePreset, speechRate, apiBaseUrl, demoMode, muted]);
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-[#FAF8F5] flex flex-col justify-between p-6 sm:p-10"
+      className="fixed inset-0 z-[60] bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col justify-between p-6 sm:p-10"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="alarm-med-title"
     >
       <div className="max-w-xl w-full mx-auto flex items-center justify-between">
-        <div className="inline-flex items-center gap-2 text-[#C94436] font-display font-bold">
+        <div className="inline-flex items-center gap-2 text-[var(--danger-text)] font-display font-bold">
           <BellRing className="w-6 h-6" />
           <span>Пора принять лекарство · {dose.time}</span>
         </div>
@@ -66,7 +82,7 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
             type="button"
             onClick={() => setMuted((m) => !m)}
             aria-label={muted ? 'Включить звук будильника' : 'Выключить звук будильника'}
-            className="w-12 h-12 rounded-2xl bg-white border border-[#E6E1D8] flex items-center justify-center text-[#1C2421]"
+            className="w-12 h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)] flex items-center justify-center text-[var(--text-primary)]"
           >
             {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
           </button>
@@ -74,7 +90,7 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Закрыть экран будильника"
-            className="w-12 h-12 rounded-2xl bg-white border border-[#E6E1D8] flex items-center justify-center text-[#1C2421]"
+            className="w-12 h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-soft)] flex items-center justify-center text-[var(--text-primary)]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -90,17 +106,17 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
             hasScoreLine={dose.medication.has_score_line}
             photoPath={dose.medication.photo_path}
             size={148}
-            className="bg-white shadow-md"
+            className="bg-[var(--bg-surface)] shadow-md"
           />
         </div>
         <div className="space-y-2">
-          <h1 id="alarm-med-title" className="font-display text-3xl sm:text-4xl font-extrabold text-[#1C2421]">
+          <h1 id="alarm-med-title" className="font-display text-3xl sm:text-4xl font-extrabold text-[var(--text-primary)]">
             {dose.medication.name}
           </h1>
-          <p className="text-xl sm:text-2xl font-semibold text-[#2E7D5B]">
+          <p className="text-xl sm:text-2xl font-semibold text-[var(--accent-text)]">
             {dose.course.dose_text}
           </p>
-          <p className="text-base sm:text-lg text-[#52605A]">
+          <p className="text-base sm:text-lg text-[var(--text-secondary)]">
             {MEAL_LABELS[dose.course.meal_relation]} · {dose.medication.inn}
           </p>
         </div>
@@ -110,7 +126,7 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
         <button
           type="button"
           onClick={onConfirmTaken}
-          className="w-full min-h-[68px] rounded-[20px] bg-[#2E7D5B] hover:bg-[#25694B] text-white font-display text-xl font-bold flex items-center justify-center gap-3 shadow-md transition-colors"
+          className="w-full min-h-[68px] rounded-[20px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-display text-xl font-bold flex items-center justify-center gap-3 shadow-md transition-colors"
         >
           <Check className="w-7 h-7" />
           <span>Я ВЫПИЛ</span>
@@ -118,7 +134,7 @@ export const AlarmOverlay: React.FC<AlarmOverlayProps> = ({
         <button
           type="button"
           onClick={onSnooze}
-          className="w-full min-h-[64px] rounded-[20px] bg-[#C97A16] hover:bg-[#B0690E] text-white font-display text-lg font-bold flex items-center justify-center gap-3 transition-colors"
+          className="w-full min-h-[64px] rounded-[20px] bg-[var(--warn)] hover:opacity-90 text-white font-display text-lg font-bold flex items-center justify-center gap-3 transition-colors"
         >
           <Clock className="w-6 h-6" />
           <span>НАПОМНИТЬ ЧЕРЕЗ 15 МИН</span>

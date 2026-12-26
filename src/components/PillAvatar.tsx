@@ -263,7 +263,7 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
   if (photoPath) {
     return (
       <div
-        className={`relative shrink-0 rounded-2xl overflow-hidden border border-[#E6E1D8] bg-[#FAF8F5] ${className}`}
+        className={`relative shrink-0 rounded-2xl overflow-hidden border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] ${className}`}
         style={{ width: size, height: size }}
       >
         <img
@@ -273,7 +273,7 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
           className="w-full h-full object-cover"
         />
         <div
-          className="absolute -bottom-1 -right-1 rounded-xl bg-white border border-[#E6E1D8] p-0.5 shadow-sm"
+          className="absolute -bottom-1 -right-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] p-0.5 shadow-sm"
           title="Форма выпуска"
         >
           {renderVector(Math.max(24, Math.round(size * 0.44)))}
@@ -284,7 +284,7 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
 
   return (
     <div
-      className={`shrink-0 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] flex items-center justify-center ${className}`}
+      className={`shrink-0 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] flex items-center justify-center ${className}`}
       style={{ width: size, height: size }}
     >
       {renderVector(Math.round(size * 0.84))}

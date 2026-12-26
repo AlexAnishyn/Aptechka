@@ -13,6 +13,8 @@ import {
 import type {
   AptetchkaDatabase,
   Course,
+  ExtractedDiagnosisCandidate,
+  FamilyMember,
   MealRelation,
   PrescribedItemDraft,
   PrescriptionScanResult,
@@ -20,6 +22,7 @@ import type {
 import { PillAvatar } from '../components/PillAvatar';
 import { PrescriptionVerificationModal } from '../components/PrescriptionVerificationModal';
 import { DEMO_PRESCRIPTION_IMAGE } from '../data/seedData';
+import { compressPhotoDataUrl } from '../data/localDb';
 import { scanPrescriptionImage } from '../services/aiClient';
 import { enhancePrescriptionImage } from '../utils/imageProcessing';
 import { evaluateMedicationSafety } from '../utils/safetyEngine';
@@ -27,6 +30,7 @@ import { getCourseDayProgress, MEAL_LABELS, toIsoDate } from '../utils/scheduleE
 
 interface RecipesScreenProps {
   db: AptetchkaDatabase;
+  activeMember: FamilyMember;
   onAddCourse: (course: Omit<Course, 'id'>) => void;
   onToggleCourseActive: (courseId: string) => void;
   onDeleteCourse: (courseId: string) => void;
@@ -36,11 +40,13 @@ interface RecipesScreenProps {
     notes: string;
     imageSrc: string;
     items: PrescribedItemDraft[];
+    diagnosesToAdd?: ExtractedDiagnosisCandidate[];
   }) => void;
 }
 
 export const RecipesScreen: React.FC<RecipesScreenProps> = ({
   db,
+  activeMember,
   onAddCourse,
   onToggleCourseActive,
   onDeleteCourse,
@@ -64,23 +70,39 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
 
   const todayStr = useMemo(() => toIsoDate(new Date()), []);
 
+  const memberCourses = useMemo(
+    () => db.courses.filter((c) => !c.member_id || c.member_id === activeMember.id),
+    [db.courses, activeMember.id],
+  );
+
+  const memberPrescriptions = useMemo(
+    () => db.prescriptions.filter((p) => !p.member_id || p.member_id === activeMember.id),
+    [db.prescriptions, activeMember.id],
+  );
+
   const newCourseSafetyAlerts = useMemo(() => {
     if (!showNewCourse || !selectedMedId) return [];
     const targetMed = db.medications.find((m) => m.id === selectedMedId);
     if (!targetMed) return [];
-    const activeMeds = db.courses
+    const activeMeds = memberCourses
       .filter((c) => c.is_active)
       .map((c) => db.medications.find((m) => m.id === c.medication_id))
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
     return evaluateMedicationSafety([...activeMeds, targetMed]);
-  }, [showNewCourse, selectedMedId, db.courses, db.medications]);
+  }, [showNewCourse, selectedMedId, memberCourses, db.medications]);
 
   const runPrescriptionScan = async (rawImage: string, forceDemo = false) => {
     setScanning(true);
     setScanError(null);
     try {
-      const enhanced = forceDemo ? rawImage : await enhancePrescriptionImage(rawImage);
-      const { result } = await scanPrescriptionImage(enhanced, db.settings.demo_mode || forceDemo);
+      const enhanced = forceDemo
+        ? rawImage
+        : await compressPhotoDataUrl(await enhancePrescriptionImage(rawImage), 1100, 0.75);
+      const { result } = await scanPrescriptionImage(
+        enhanced,
+        db.settings.demo_mode || forceDemo,
+        db.settings.api_base_url,
+      );
       setVerifyDraft({ imageSrc: enhanced, result });
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Ошибка распознавания рецепта');
@@ -117,6 +139,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
       endDate = toIsoDate(dt);
     }
     onAddCourse({
+      member_id: activeMember.id,
       medication_id: medId,
       dose_amount: 1,
       dose_text: doseText.trim() || '1 приём',
@@ -134,16 +157,18 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
   return (
     <div className="space-y-6">
       {/* Top action banner */}
-      <section className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 space-y-4">
+      <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <h1 className="font-display text-2xl font-bold text-[#1C2421]">Курсы и рецепты</h1>
-            <p className="text-sm text-[#52605A] mt-0.5">
-              Сфотографируйте бумажный рецепт врача — ИИ расшифрует почерк, проверит совместимость и сверит с домашней аптечкой.
+            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+              Курсы и рецепты · {activeMember.name}
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+              Сфотографируйте бумажный рецепт врача — ИИ расшифрует почерк, проверит совместимость и при желании добавит диагнозы в Медкарту.
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <label className="senior-btn min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap">
+            <label className="senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap">
               {scanning ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
               <span>{scanning ? 'Читаем рецепт...' : 'Сфотографировать рецепт'}</span>
               <input
@@ -159,7 +184,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => runPrescriptionScan(DEMO_PRESCRIPTION_IMAGE, true)}
-              className="senior-btn min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#E7F4EE] hover:bg-[#D5ECE1] text-[#2E7D5B] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              className="senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <Camera className="w-5 h-5" />
               <span>Демо-рецепт врача</span>
@@ -168,12 +193,12 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
         </div>
 
         {scanError && (
-          <p className="text-sm font-semibold text-[#C94436]">{scanError}</p>
+          <p className="text-sm font-semibold text-[var(--danger-text)]">{scanError}</p>
         )}
 
         {/* Segmented Sub-tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E6E1D8]">
-          <div className="inline-flex p-1 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8]" role="tablist">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-soft)]">
+          <div className="inline-flex p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]" role="tablist">
             <button
               type="button"
               role="tab"
@@ -181,11 +206,11 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               onClick={() => setSubTab('courses')}
               className={`min-h-[42px] px-4 rounded-lg text-sm font-semibold transition-colors ${
                 subTab === 'courses'
-                  ? 'bg-white text-[#1C2421] shadow-xs'
-                  : 'text-[#52605A] hover:text-[#1C2421]'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Активные курсы ({db.courses.length})
+              Активные курсы ({memberCourses.length})
             </button>
             <button
               type="button"
@@ -194,11 +219,11 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               onClick={() => setSubTab('archive')}
               className={`min-h-[42px] px-4 rounded-lg text-sm font-semibold transition-colors ${
                 subTab === 'archive'
-                  ? 'bg-white text-[#1C2421] shadow-xs'
-                  : 'text-[#52605A] hover:text-[#1C2421]'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Архив рецептов ({db.prescriptions.length})
+              Архив рецептов ({memberPrescriptions.length})
             </button>
           </div>
 
@@ -209,9 +234,9 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                 setSelectedMedId(db.medications[0].id);
                 setShowNewCourse((s) => !s);
               }}
-              className="min-h-[44px] px-4 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] hover:bg-[#EFEAE0] text-sm font-semibold text-[#1C2421] inline-flex items-center gap-2"
+              className="min-h-[44px] px-4 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2"
             >
-              <Plus className="w-4 h-4 text-[#2E7D5B]" />
+              <Plus className="w-4 h-4 text-[var(--accent-text)]" />
               <span>Создать курс вручную</span>
             </button>
           )}
@@ -222,19 +247,21 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
       {showNewCourse && subTab === 'courses' && (
         <form
           onSubmit={handleCreateCourse}
-          className="rounded-[20px] bg-white border border-[#2E7D5B]/40 p-5 space-y-4"
+          className="rounded-[20px] bg-[var(--bg-surface)] border border-[var(--accent)] p-5 space-y-4"
         >
-          <h2 className="font-display text-lg font-bold text-[#1C2421]">Новый курс приёма</h2>
+          <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+            Новый курс для: {activeMember.name}
+          </h2>
 
           {newCourseSafetyAlerts.some((a) => a.severity === 'critical') && (
-            <div className="rounded-xl bg-[#FDECE9] border border-[#EABAB4] p-3.5 text-sm text-[#1C2421] flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-[#C94436] shrink-0 mt-0.5" />
+            <div className="rounded-xl bg-[var(--danger-soft)] border border-[var(--danger-border)] p-3.5 text-sm text-[var(--text-primary)] flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-[var(--danger-text)] shrink-0 mt-0.5" />
               <div>
                 {newCourseSafetyAlerts
                   .filter((a) => a.severity === 'critical')
                   .map((a) => (
                     <p key={a.id}>
-                      <strong className="text-[#C94436]">{a.title}:</strong> {a.description}
+                      <strong className="text-[var(--danger-text)]">{a.title}:</strong> {a.description}
                     </p>
                   ))}
               </div>
@@ -243,14 +270,14 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
             <div>
-              <label htmlFor="course-med" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="course-med" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 Препарат из аптечки
               </label>
               <select
                 id="course-med"
                 value={selectedMedId}
                 onChange={(e) => setSelectedMedId(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
               >
                 {db.medications.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -260,7 +287,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               </select>
             </div>
             <div>
-              <label htmlFor="course-dose" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="course-dose" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 Доза на 1 приём
               </label>
               <input
@@ -268,11 +295,11 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                 type="text"
                 value={doseText}
                 onChange={(e) => setDoseText(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
               />
             </div>
             <div>
-              <label htmlFor="course-times" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="course-times" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 Время приёма (ЧЧ:ММ)
               </label>
               <input
@@ -281,18 +308,18 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                 value={timesStr}
                 onChange={(e) => setTimesStr(e.target.value)}
                 placeholder="08:00, 20:00"
-                className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
               />
             </div>
             <div>
-              <label htmlFor="course-meal" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="course-meal" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 Связь с едой
               </label>
               <select
                 id="course-meal"
                 value={mealRel}
                 onChange={(e) => setMealRel(e.target.value as MealRelation)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
               >
                 {Object.entries(MEAL_LABELS).map(([k, lbl]) => (
                   <option key={k} value={k}>
@@ -302,7 +329,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               </select>
             </div>
             <div>
-              <label htmlFor="course-days" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="course-days" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 Длительность (дней, пусто = постоянный)
               </label>
               <input
@@ -311,7 +338,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                 min={1}
                 value={durationDays}
                 onChange={(e) => setDurationDays(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                className="w-full min-h-[46px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
               />
             </div>
             <label className="flex items-center gap-3 min-h-[46px] mt-5 cursor-pointer">
@@ -319,9 +346,9 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                 type="checkbox"
                 checked={isCritical}
                 onChange={(e) => setIsCritical(e.target.checked)}
-                className="w-5 h-5 accent-[#C94436]"
+                className="w-5 h-5 accent-[var(--danger)]"
               />
-              <span className="text-sm font-medium text-[#1C2421]">Критичный (будильник)</span>
+              <span className="text-sm font-medium text-[var(--text-primary)]">Критичный (будильник)</span>
             </label>
           </div>
 
@@ -329,13 +356,13 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
             <button
               type="button"
               onClick={() => setShowNewCourse(false)}
-              className="min-h-[44px] px-4 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] text-sm font-semibold"
+              className="min-h-[44px] px-4 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)] text-sm font-semibold"
             >
               Отмена
             </button>
             <button
               type="submit"
-              className="min-h-[44px] px-5 rounded-xl bg-[#2E7D5B] text-white text-sm font-semibold"
+              className="min-h-[44px] px-5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold"
             >
               Создать курс
             </button>
@@ -346,15 +373,15 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
       {/* Sub-tab 1: Active Courses */}
       {subTab === 'courses' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {db.courses.length === 0 ? (
-            <div className="md:col-span-2 rounded-[20px] bg-white border border-[#E6E1D8] p-8 text-center">
-              <p className="font-display font-bold text-lg text-[#1C2421]">Курсов пока нет</p>
-              <p className="text-sm text-[#52605A] mt-1">
+          {memberCourses.length === 0 ? (
+            <div className="md:col-span-2 app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-8 text-center">
+              <p className="font-display font-bold text-lg text-[var(--text-primary)]">Курсов пока нет</p>
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
                 Сфотографируйте рецепт врача или добавьте курс вручную.
               </p>
             </div>
           ) : (
-            db.courses.map((course) => {
+            memberCourses.map((course, idx) => {
               const med = db.medications.find((m) => m.id === course.medication_id);
               if (!med) return null;
               const prog = getCourseDayProgress(course, todayStr);
@@ -362,10 +389,11 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               return (
                 <article
                   key={course.id}
-                  className={`rounded-[20px] border p-5 space-y-4 ${
+                  data-slot={course.is_active ? idx % 6 : undefined}
+                  className={`app-med-card p-5 space-y-4 transition-colors ${
                     course.is_active
-                      ? 'bg-white border-[#E6E1D8]'
-                      : 'bg-[#FAF8F5] border-[#E6E1D8] opacity-75'
+                      ? ''
+                      : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] opacity-75'
                   }`}
                 >
                   <div className="flex items-start gap-4">
@@ -378,11 +406,11 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                       size={58}
                     />
                     <div className="flex-1 min-w-0">
-                      <h2 className="font-display text-lg font-bold text-[#1C2421]">
-                        {med.name} <span className="font-normal text-[#52605A]">{med.dosage}</span>
+                      <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                        {med.name} <span className="font-normal text-[var(--text-secondary)]">{med.dosage}</span>
                       </h2>
-                      <p className="text-sm text-[#52605A]">{course.dose_text} · {MEAL_LABELS[course.meal_relation]}</p>
-                      <p className="font-mono-num text-sm font-semibold text-[#2E7D5B] mt-1">
+                      <p className="text-sm text-[var(--text-secondary)]">{course.dose_text} · {MEAL_LABELS[course.meal_relation]}</p>
+                      <p className="font-mono-num text-sm font-semibold text-[var(--accent-text)] mt-1">
                         Время: {course.times.join(', ')}
                       </p>
                     </div>
@@ -390,30 +418,30 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
 
                   <div className="space-y-1.5">
                     <div className="flex justify-between text-sm">
-                      <span className="font-medium text-[#1C2421]">
+                      <span className="font-medium text-[var(--text-primary)]">
                         {prog.totalDays
                           ? `День ${prog.currentDay} из ${prog.totalDays}`
                           : `Постоянный приём (день ${prog.currentDay})`}
                       </span>
-                      <span className="text-[#52605A]">
+                      <span className="text-[var(--text-secondary)]">
                         {course.is_critical ? 'Усиленный будильник' : 'Обычное напоминание'}
                       </span>
                     </div>
                     {prog.percent !== null && (
-                      <div className="h-2.5 rounded-full bg-[#EFECE6] overflow-hidden">
+                      <div className="h-2.5 rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-[#2E7D5B]"
-                          style={{ width: `${prog.percent}%` }}
+                          className="h-full rounded-full"
+                          style={{ width: `${prog.percent}%`, backgroundColor: 'var(--accent)' }}
                         />
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-[#E6E1D8]/80">
+                  <div className="flex items-center justify-between pt-2 border-t border-[var(--border-soft)]">
                     <button
                       type="button"
                       onClick={() => onToggleCourseActive(course.id)}
-                      className="min-h-[42px] px-3.5 rounded-xl bg-[#FAF8F5] hover:bg-[#EFEAE0] border border-[#E6E1D8] text-sm font-semibold text-[#1C2421] inline-flex items-center gap-2"
+                      className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2"
                     >
                       {course.is_active ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                       <span>{course.is_active ? 'Приостановить' : 'Возобновить'}</span>
@@ -422,7 +450,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
                       type="button"
                       onClick={() => onDeleteCourse(course.id)}
                       aria-label={`Удалить курс ${med.name}`}
-                      className="min-h-[42px] px-3 rounded-xl text-sm font-semibold text-[#C94436] hover:bg-[#FDECE9] inline-flex items-center gap-1.5"
+                      className="min-h-[42px] px-3 rounded-xl text-sm font-semibold text-[var(--danger-text)] hover:bg-[var(--danger-soft)] inline-flex items-center gap-1.5"
                     >
                       <Trash2 className="w-4 h-4" />
                       <span>Удалить</span>
@@ -438,30 +466,36 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
       {/* Sub-tab 2: Prescriptions Archive */}
       {subTab === 'archive' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {db.prescriptions.length === 0 ? (
-            <div className="md:col-span-2 lg:col-span-3 rounded-[20px] bg-white border border-[#E6E1D8] p-8 text-center">
-              <FileText className="w-10 h-10 text-[#52605A] mx-auto mb-2" />
-              <p className="font-display font-bold text-[#1C2421]">Архив рецептов пуст</p>
+          {memberPrescriptions.length === 0 ? (
+            <div className="md:col-span-2 lg:col-span-3 rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-8 text-center">
+              <FileText className="w-10 h-10 text-[var(--text-secondary)] mx-auto mb-2" />
+              <p className="font-display font-bold text-[var(--text-primary)]">Архив рецептов пуст</p>
             </div>
           ) : (
-            db.prescriptions.map((rx) => (
+            memberPrescriptions.map((rx) => (
               <article
                 key={rx.id}
-                className="rounded-[20px] bg-white border border-[#E6E1D8] overflow-hidden flex flex-col"
+                className="rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] overflow-hidden flex flex-col"
               >
-                <div className="aspect-[4/3] bg-[#FAF8F5] border-b border-[#E6E1D8] overflow-hidden">
-                  <img
-                    src={rx.image_path}
-                    alt={`Рецепт: ${rx.title}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                <div className="aspect-[4/3] bg-[var(--bg-surface-muted)] border-b border-[var(--border-soft)] overflow-hidden">
+                  {rx.image_path ? (
+                    <img
+                      src={rx.image_path}
+                      alt={`Рецепт: ${rx.title}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[var(--text-secondary)]">
+                      <FileText className="w-10 h-10" />
+                    </div>
+                  )}
                 </div>
                 <div className="p-4 space-y-1.5 flex-1">
-                  <p className="text-xs font-mono-num text-[#52605A]">{rx.date_issued}</p>
-                  <h2 className="font-display font-bold text-[#1C2421]">{rx.title}</h2>
-                  <p className="text-sm text-[#52605A]">{rx.doctor_info}</p>
-                  {rx.notes && <p className="text-sm text-[#1C2421] pt-1">{rx.notes}</p>}
+                  <p className="text-xs font-mono-num text-[var(--text-secondary)]">{rx.date_issued}</p>
+                  <h2 className="font-display font-bold text-[var(--text-primary)]">{rx.title}</h2>
+                  <p className="text-sm text-[var(--text-secondary)]">{rx.doctor_info}</p>
+                  {rx.notes && <p className="text-sm text-[var(--text-primary)] pt-1">{rx.notes}</p>}
                 </div>
               </article>
             ))

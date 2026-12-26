@@ -37,6 +37,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
 
   const todayStr = useMemo(() => toIsoDate(new Date()), []);
   const speechOk = isSpeechRecognitionSupported();
+  const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
 
   const counts = useMemo(() => {
     let low = 0;
@@ -71,6 +72,11 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
     const stop = startRussianVoiceInput(
       (text) => setQuery(text),
       () => setListening(false),
+      {
+        extraVocab,
+        apiBaseUrl: db.settings.api_base_url,
+        demoMode: db.settings.demo_mode,
+      },
     );
     if (!stop) setListening(false);
   };
@@ -85,18 +91,18 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   return (
     <div className="space-y-6">
       {/* Header & Smart Search */}
-      <div className="rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 space-y-4">
+      <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="font-display text-2xl font-bold text-[#1C2421]">Домашняя аптечка</h1>
-            <p className="text-sm text-[#52605A] mt-0.5">
-              Ищите по названию, действующему веществу (МНН) или симптому — например, «от головы» или «давление».
+            <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">Домашняя аптечка</h1>
+            <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+              Общий запас лекарств семьи. Ищите по названию, веществу (МНН) или симптому — например, «от головы» или «давление».
             </p>
           </div>
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="senior-btn min-h-[48px] px-5 py-2.5 rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+            className="senior-btn app-btn min-h-[48px] px-5 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
           >
             <Plus className="w-5 h-5" />
             <span>Добавить лекарство</span>
@@ -105,7 +111,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
 
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
-            <Search className="w-5 h-5 text-[#52605A] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-5 h-5 text-[var(--text-secondary)] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
             <label htmlFor="pharmacy-search" className="sr-only">
               Поиск лекарств по названию, МНН или симптому
             </label>
@@ -115,14 +121,14 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Название, МНН или симптом (от головы, давление, живот)..."
-              className="w-full min-h-[48px] pl-12 pr-10 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421] placeholder:text-[#52605A]/75 focus:outline-none focus:border-[#2E7D5B]"
+              className="w-full min-h-[48px] pl-12 pr-10 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/75 focus:outline-none focus:border-[var(--accent)]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Очистить поиск"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center text-[#52605A] hover:bg-[#E6E1D8]/60"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -135,8 +141,8 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
               aria-label="Голосовой поиск по аптечке"
               className={`min-h-[48px] min-w-[48px] px-3.5 rounded-2xl border font-medium transition-colors flex items-center justify-center gap-2 ${
                 listening
-                  ? 'bg-[#C94436] text-white border-[#C94436]'
-                  : 'bg-[#FAF8F5] text-[#1C2421] border-[#E6E1D8] hover:bg-[#EFEAE0]'
+                  ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                  : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
               }`}
             >
               {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -158,8 +164,8 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                 onClick={() => setFilter(opt.id)}
                 className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap tabular-nums ${
                   active
-                    ? 'bg-[#1C2421] text-white'
-                    : 'bg-[#FAF8F5] text-[#52605A] border border-[#E6E1D8] hover:text-[#1C2421]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)]'
+                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border border-[var(--border-soft)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {opt.label} ({opt.count})
@@ -171,28 +177,30 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
 
       {/* Medications Grid */}
       {filtered.length === 0 ? (
-        <div className="rounded-[20px] bg-white border border-[#E6E1D8] p-8 text-center space-y-2">
-          <p className="font-display text-lg font-bold text-[#1C2421]">Препараты не найдены</p>
-          <p className="text-sm text-[#52605A]">
+        <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-8 text-center space-y-2">
+          <p className="font-display text-lg font-bold text-[var(--text-primary)]">Препараты не найдены</p>
+          <p className="text-sm text-[var(--text-secondary)]">
             Попробуйте изменить запрос или добавьте лекарство в домашнюю аптечку.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filtered.map((med) => {
+          {filtered.map((med, idx) => {
             const exp = getExpiryInfo(med.expiry_date, todayStr, db.settings.expiry_warning_days);
-            const pct = med.quantity_total > 0
-              ? Math.min(100, Math.round((med.quantity_current / med.quantity_total) * 100))
-              : 0;
+            const pct =
+              med.quantity_total > 0
+                ? Math.min(100, Math.round((med.quantity_current / med.quantity_total) * 100))
+                : 0;
             const isLow = med.quantity_current <= db.settings.low_stock_threshold;
 
             return (
               <article
                 key={med.id}
-                className={`rounded-[20px] border p-5 flex flex-col justify-between gap-4 ${
+                data-slot={exp.status === 'expired' ? undefined : idx % 6}
+                className={`app-med-card p-5 flex flex-col justify-between gap-4 transition-colors ${
                   exp.status === 'expired'
-                    ? 'bg-[#FFF9F8] border-[#EABAB4]'
-                    : 'bg-white border-[#E6E1D8]'
+                    ? 'bg-[var(--danger-soft)] border-[var(--danger-border)]'
+                    : ''
                 }`}
               >
                 <div className="space-y-4">
@@ -207,28 +215,28 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                     />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
-                        <h2 className="font-display text-lg font-bold text-[#1C2421] leading-snug">
+                        <h2 className="font-display text-lg font-bold text-[var(--text-primary)] leading-snug">
                           {med.name}{' '}
-                          <span className="font-normal text-[#52605A]">{med.dosage}</span>
+                          <span className="font-normal text-[var(--text-secondary)]">{med.dosage}</span>
                         </h2>
                         <button
                           type="button"
                           onClick={() => onDeleteMedication(med.id)}
                           aria-label={`Удалить ${med.name} из аптечки`}
-                          className="w-10 h-10 -mt-1 -mr-1 rounded-xl flex items-center justify-center text-[#52605A] hover:text-[#C94436] hover:bg-[#FDECE9] transition-colors shrink-0"
+                          className="w-10 h-10 -mt-1 -mr-1 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] transition-colors shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-                      <p className="text-sm text-[#52605A] truncate">{med.inn}</p>
-                      <p className="text-sm text-[#1C2421] mt-1.5 line-clamp-2">{med.indications}</p>
+                      <p className="text-sm text-[var(--text-secondary)] truncate">{med.inn}</p>
+                      <p className="text-sm text-[var(--text-primary)] mt-1.5 line-clamp-2">{med.indications}</p>
                     </div>
                   </div>
 
                   {/* Stock bar */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-sm">
-                      <span className={isLow ? 'font-semibold text-[#C97A16]' : 'text-[#52605A]'}>
+                      <span className={isLow ? 'font-semibold text-[var(--warn-text)]' : 'text-[var(--text-secondary)]'}>
                         Осталось {med.quantity_current} из {med.quantity_total} {med.unit}
                       </span>
                       <div className="flex items-center gap-1.5">
@@ -236,7 +244,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                           type="button"
                           onClick={() => onAdjustQuantity(med.id, -1)}
                           aria-label={`Уменьшить остаток ${med.name}`}
-                          className="w-9 h-9 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] hover:bg-[#EFEAE0] flex items-center justify-center text-[#1C2421]"
+                          className="w-9 h-9 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)]"
                         >
                           <Minus className="w-4 h-4" />
                         </button>
@@ -244,30 +252,31 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                           type="button"
                           onClick={() => onAdjustQuantity(med.id, 1)}
                           aria-label={`Увеличить остаток ${med.name}`}
-                          className="w-9 h-9 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] hover:bg-[#EFEAE0] flex items-center justify-center text-[#1C2421]"
+                          className="w-9 h-9 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)]"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
-                    <div className="h-2.5 rounded-full bg-[#EFECE6] overflow-hidden">
+                    <div className="h-2.5 rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all ${
-                          isLow ? 'bg-[#C97A16]' : 'bg-[#2E7D5B]'
-                        }`}
-                        style={{ width: `${pct}%` }}
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: isLow ? 'var(--warn)' : 'var(--accent)',
+                        }}
                       />
                     </div>
                   </div>
 
                   {/* Expiry status */}
                   <div
-                    className={`rounded-xl px-3.5 py-2.5 text-sm flex items-center gap-2 ${
+                    className={`rounded-xl px-3.5 py-2.5 text-sm flex items-center gap-2 border ${
                       exp.status === 'expired'
-                        ? 'bg-[#FDECE9] text-[#C94436] font-semibold'
+                        ? 'bg-[var(--danger-soft)] border-[var(--danger-border)] text-[var(--danger-text)] font-semibold'
                         : exp.status === 'expiring_soon'
-                          ? 'bg-[#FDF2E3] text-[#9C5C0A] font-medium'
-                          : 'bg-[#FAF8F5] text-[#52605A]'
+                          ? 'bg-[var(--warn-soft)] border-[var(--warn-border)] text-[var(--warn-text)] font-medium'
+                          : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
                     }`}
                   >
                     {exp.status !== 'ok' && <AlertCircle className="w-4 h-4 shrink-0" />}
@@ -284,9 +293,9 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setGuideMed(med)}
-                  className="senior-btn w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#FAF8F5] hover:bg-[#E7F4EE] border border-[#E6E1D8] text-[#1C2421] font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                  className="senior-btn app-btn w-full min-h-[46px] px-4 py-2.5 bg-[var(--bg-surface)]/85 hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm transition-colors flex items-center justify-center gap-2"
                 >
-                  <BookOpen className="w-4 h-4 text-[#2E7D5B]" />
+                  <BookOpen className="w-4 h-4 text-[var(--accent-text)]" />
                   <span>Инструкция простыми словами</span>
                 </button>
               </article>
@@ -298,12 +307,12 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
       {/* Simple Guide Modal */}
       {guideMed && (
         <div
-          className="fixed inset-0 z-50 bg-[#1C2421]/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="guide-modal-title"
         >
-          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] bg-white border border-[#E6E1D8] p-6 shadow-xl space-y-5">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-6 shadow-xl space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <PillAvatar
@@ -314,45 +323,45 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                   size={52}
                 />
                 <div>
-                  <h2 id="guide-modal-title" className="font-display text-xl font-bold text-[#1C2421]">
+                  <h2 id="guide-modal-title" className="font-display text-xl font-bold text-[var(--text-primary)]">
                     {guideMed.name} {guideMed.dosage}
                   </h2>
-                  <p className="text-sm text-[#52605A]">{guideMed.inn}</p>
+                  <p className="text-sm text-[var(--text-secondary)]">{guideMed.inn}</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setGuideMed(null)}
                 aria-label="Закрыть инструкцию"
-                className="w-11 h-11 rounded-xl bg-[#FAF8F5] hover:bg-[#EFEAE0] flex items-center justify-center text-[#1C2421]"
+                className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)]"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-3">
-              <div className="rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-4">
-                <p className="font-display font-bold text-sm text-[#2E7D5B]">Для чего применяется</p>
-                <p className="text-[#1C2421] mt-1">{guideMed.simple_guide.purpose}</p>
+              <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-4">
+                <p className="font-display font-bold text-sm text-[var(--accent-text)]">Для чего применяется</p>
+                <p className="text-[var(--text-primary)] mt-1">{guideMed.simple_guide.purpose}</p>
               </div>
-              <div className="rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-4">
-                <p className="font-display font-bold text-sm text-[#2E7D5B]">Как пить с едой</p>
-                <p className="text-[#1C2421] mt-1">{guideMed.simple_guide.with_food}</p>
+              <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-4">
+                <p className="font-display font-bold text-sm text-[var(--accent-text)]">Как пить с едой</p>
+                <p className="text-[var(--text-primary)] mt-1">{guideMed.simple_guide.with_food}</p>
               </div>
-              <div className="rounded-2xl bg-[#FDF2E3] border border-[#E6CFA8] p-4">
-                <p className="font-display font-bold text-sm text-[#9C5C0A]">Чего избегать</p>
-                <p className="text-[#1C2421] mt-1">{guideMed.simple_guide.avoid}</p>
+              <div className="rounded-2xl bg-[var(--warn-soft)] border border-[var(--warn-border)] p-4">
+                <p className="font-display font-bold text-sm text-[var(--warn-text)]">Чего избегать</p>
+                <p className="text-[var(--text-primary)] mt-1">{guideMed.simple_guide.avoid}</p>
               </div>
-              <div className="rounded-2xl bg-[#FDECE9] border border-[#EABAB4] p-4">
-                <p className="font-display font-bold text-sm text-[#C94436]">Когда срочно к врачу</p>
-                <p className="text-[#1C2421] mt-1">{guideMed.simple_guide.see_doctor}</p>
+              <div className="rounded-2xl bg-[var(--danger-soft)] border border-[var(--danger-border)] p-4">
+                <p className="font-display font-bold text-sm text-[var(--danger-text)]">Когда срочно к врачу</p>
+                <p className="text-[var(--text-primary)] mt-1">{guideMed.simple_guide.see_doctor}</p>
               </div>
             </div>
 
             <button
               type="button"
               onClick={() => setGuideMed(null)}
-              className="senior-btn w-full min-h-[48px] rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold"
+              className="senior-btn w-full min-h-[48px] rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold"
             >
               Понятно, закрыть
             </button>

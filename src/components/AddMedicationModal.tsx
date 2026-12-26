@@ -4,6 +4,8 @@ import {
   Check,
   Edit3,
   Loader2,
+  Mic,
+  MicOff,
   QrCode,
   Upload,
   Video,
@@ -12,23 +14,27 @@ import {
 import type { BoxScanItem, Medication, PillFormType } from '../types/models';
 import { PillBuilder } from './PillBuilder';
 import { DEMO_MED_BOX_IMAGE, OFFLINE_BARCODE_CATALOG } from '../data/seedData';
+import { compressPhotoDataUrl } from '../data/localDb';
 import { scanMedicineBox } from '../services/aiClient';
 import {
   measureVideoFrame,
   selectTopSharpFrames,
   type ScoredFrame,
 } from '../utils/imageProcessing';
+import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
 type AddMode = 'barcode' | 'photo' | 'video' | 'manual';
 
 interface AddMedicationModalProps {
   demoMode: boolean;
+  apiBaseUrl?: string;
   onClose: () => void;
   onSave: (med: Omit<Medication, 'id' | 'created_at'>) => void;
 }
 
 export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   demoMode,
+  apiBaseUrl,
   onClose,
   onSave,
 }) => {
@@ -65,12 +71,32 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [guideAvoid, setGuideAvoid] = useState('');
   const [guideDoctor, setGuideDoctor] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [listeningField, setListeningField] = useState<'name' | 'indications' | null>(null);
+
+  const speechOk = isSpeechRecognitionSupported();
 
   useEffect(() => {
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
+
+  const handleVoiceDictate = (field: 'name' | 'indications') => {
+    if (listeningField) return;
+    setListeningField(field);
+    const stop = startRussianVoiceInput(
+      (transcript) => {
+        if (field === 'name') {
+          setName(transcript);
+        } else {
+          setIndications(transcript);
+        }
+      },
+      () => setListeningField(null),
+      { apiBaseUrl, demoMode },
+    );
+    if (!stop) setListeningField(null);
+  };
 
   const applyScannedItem = (item: BoxScanItem, capturedPhoto?: string) => {
     setName(item.name || '');
@@ -114,9 +140,10 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
       .slice(0, 2)
       .forEach((file) => {
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           if (typeof reader.result === 'string') {
-            setPhotos((prev) => [...prev, reader.result as string].slice(0, 2));
+            const compressed = await compressPhotoDataUrl(reader.result, 1000, 0.72);
+            setPhotos((prev) => [...prev, compressed].slice(0, 2));
           }
         };
         reader.readAsDataURL(file);
@@ -127,11 +154,12 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     setScanning(true);
     setScanError(null);
     try {
-      const { items } = await scanMedicineBox(imagesToSend, demoMode || isDemoSample);
+      const { items } = await scanMedicineBox(imagesToSend, demoMode || isDemoSample, apiBaseUrl);
       if (items.length === 0) {
         setScanError('Не удалось распознать препарат. Попробуйте сделать снимок чётче при хорошем свете.');
       } else {
-        applyScannedItem(items[0], imagesToSend[0]);
+        const compressedPreview = await compressPhotoDataUrl(imagesToSend[0], 720, 0.7);
+        applyScannedItem(items[0], compressedPreview);
       }
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Ошибка распознавания');
@@ -165,7 +193,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     }
 
     const collected: Array<ScoredFrame<string>> = [];
-    const totalSteps = 15; // 4.5 seconds (every 300ms)
+    const totalSteps = 15;
     for (let step = 1; step <= totalSteps; step++) {
       await new Promise((r) => setTimeout(r, 240));
       setVideoProgress(Math.round((step / totalSteps) * 100));
@@ -181,7 +209,6 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           });
         }
       } else {
-        // Deterministic sharpness curve simulating turning a box in hand (front, side, expiry face)
         const syntheticSharpness = [180, 420, 890, 310, 220, 740, 960, 510, 190, 620, 910, 480, 290, 810, 350][step - 1] || 400;
         collected.push({
           id: `frame-${step}`,
@@ -244,24 +271,24 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#1C2421]/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-med-title"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[20px] bg-white border border-[#E6E1D8] p-5 sm:p-6 shadow-xl space-y-5">
+      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 shadow-xl space-y-5">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 id="add-med-title" className="font-display text-xl font-bold text-[#1C2421]">
+            <h2 id="add-med-title" className="font-display text-xl font-bold text-[var(--text-primary)]">
               Добавить лекарство в аптечку
             </h2>
-            <p className="text-sm text-[#52605A]">Выберите удобный способ добавления</p>
+            <p className="text-sm text-[var(--text-secondary)]">Выберите удобный способ добавления</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть окно добавления"
-            className="w-11 h-11 rounded-xl bg-[#FAF8F5] hover:bg-[#EFEAE0] flex items-center justify-center text-[#1C2421]"
+            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -280,8 +307,8 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 onClick={() => setMode(m.id)}
                 className={`min-h-[46px] px-3 py-2 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap ${
                   active
-                    ? 'bg-[#2E7D5B] text-white'
-                    : 'bg-[#FAF8F5] text-[#1C2421] border border-[#E6E1D8] hover:bg-[#EFEAE0]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)]'
+                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
               >
                 {m.icon}
@@ -293,10 +320,10 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
         {/* Mode 1: Offline Barcode */}
         {mode === 'barcode' && (
-          <div className="space-y-4 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-5">
+          <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
-              <h3 className="font-display font-bold text-[#1C2421]">Офлайн-поиск по штрих-коду</h3>
-              <p className="text-sm text-[#52605A] mt-1">
+              <h3 className="font-display font-bold text-[var(--text-primary)]">Офлайн-поиск по штрих-коду</h3>
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
                 Введите цифры под штрих-кодом на упаковке или выберите готовый пример для проверки.
               </p>
             </div>
@@ -310,12 +337,12 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 value={barcodeInput}
                 onChange={(e) => setBarcodeInput(e.target.value)}
                 placeholder="Например: 4602565001100"
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-white border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
               />
               <button
                 type="button"
                 onClick={() => handleBarcodeLookup()}
-                className="min-h-[48px] px-5 rounded-xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold whitespace-nowrap"
+                className="min-h-[48px] px-5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold whitespace-nowrap"
               >
                 Найти
               </button>
@@ -329,33 +356,33 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                     setBarcodeInput(code);
                     handleBarcodeLookup(code);
                   }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-[#E6E1D8] hover:border-[#2E7D5B] text-sm text-[#1C2421]"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] hover:border-[var(--accent)] text-sm text-[var(--text-primary)]"
                 >
-                  {item.name} · <span className="font-mono-num text-[#52605A]">{code}</span>
+                  {item.name} · <span className="font-mono-num text-[var(--text-secondary)]">{code}</span>
                 </button>
               ))}
             </div>
             {barcodeMessage && (
-              <p className="text-sm font-medium text-[#2E7D5B]">{barcodeMessage}</p>
+              <p className="text-sm font-medium text-[var(--accent-text)]">{barcodeMessage}</p>
             )}
           </div>
         )}
 
         {/* Mode 2: Box Photo */}
         {mode === 'photo' && (
-          <div className="space-y-4 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-5">
+          <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
-              <h3 className="font-display font-bold text-[#1C2421]">
+              <h3 className="font-display font-bold text-[var(--text-primary)]">
                 Фото коробки и торца со сроком годности
               </h3>
-              <p className="text-sm text-[#52605A] mt-1">
-                Сделайте 1–2 снимка (лицевая сторона + срок годности). ИИ объединит данные и заполнит карточку на проверку.
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
+                Сделайте 1–2 снимка (лицевая сторона + срок годности). Фото автоматически сжимается и хранится в IndexedDB.
               </p>
             </div>
 
             <div className="flex flex-wrap gap-3">
-              <label className="min-h-[48px] px-4 py-2.5 rounded-xl bg-white border border-[#E6E1D8] hover:border-[#2E7D5B] text-[#1C2421] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4 text-[#2E7D5B]" />
+              <label className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] hover:border-[var(--accent)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer">
+                <Upload className="w-4 h-4 text-[var(--accent-text)]" />
                 <span>Загрузить фото (до 2 шт.)</span>
                 <input
                   type="file"
@@ -374,7 +401,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   handleRunBoxScan([DEMO_MED_BOX_IMAGE], true);
                 }}
                 disabled={scanning}
-                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[#E7F4EE] hover:bg-[#D5ECE1] text-[#2E7D5B] font-semibold text-sm inline-flex items-center gap-2"
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold text-sm inline-flex items-center gap-2"
               >
                 <Camera className="w-4 h-4" />
                 <span>Проверить на демо-коробке</span>
@@ -389,20 +416,20 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                     src={src}
                     alt={`Снимок коробки ${i + 1}`}
                     referrerPolicy="no-referrer"
-                    className="w-full h-36 object-cover rounded-xl border border-[#E6E1D8]"
+                    className="w-full h-36 object-cover rounded-xl border border-[var(--border-soft)]"
                   />
                 ))}
               </div>
             )}
 
-            {scanError && <p className="text-sm font-medium text-[#C94436]">{scanError}</p>}
+            {scanError && <p className="text-sm font-medium text-[var(--danger-text)]">{scanError}</p>}
 
             {photos.length > 0 && (
               <button
                 type="button"
                 disabled={scanning}
                 onClick={() => handleRunBoxScan(photos, false)}
-                className="senior-btn w-full min-h-[48px] rounded-xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold flex items-center justify-center gap-2"
+                className="senior-btn w-full min-h-[48px] rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold flex items-center justify-center gap-2"
               >
                 {scanning ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
                 <span>{scanning ? 'Распознаём упаковку...' : 'Распознать препарат'}</span>
@@ -411,19 +438,19 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           </div>
         )}
 
-        {/* Mode 3: 4-5 sec Rotational Video with Laplacian sharpness selection */}
+        {/* Mode 3: 4-5 sec Rotational Video */}
         {mode === 'video' && (
-          <div className="space-y-4 rounded-2xl bg-[#FAF8F5] border border-[#E6E1D8] p-5">
+          <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
-              <h3 className="font-display font-bold text-[#1C2421]">
+              <h3 className="font-display font-bold text-[var(--text-primary)]">
                 Круговое видео коробки (4–5 секунд)
               </h3>
-              <p className="text-sm text-[#52605A] mt-1">
-                Нажмите «Старт» и медленно покрутите коробку в руках. Приложение локально оценит резкость каждого кадра (дисперсия Лапласиана) и отберёт 4 самых чётких ракурса.
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
+                Нажмите «Старт» и медленно покрутите коробку в руках. Приложение локально оценит резкость кадров и отберёт 4 лучших ракурса.
               </p>
             </div>
 
-            <div className="relative rounded-2xl overflow-hidden bg-[#1C2421] aspect-video flex items-center justify-center">
+            <div className="relative rounded-2xl overflow-hidden bg-[#121816] aspect-video flex items-center justify-center">
               <video
                 ref={videoRef}
                 playsInline
@@ -432,7 +459,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
               />
               {!videoRecording && selectedFrames.length === 0 && (
                 <div className="text-center p-4 space-y-2">
-                  <Video className="w-10 h-10 text-[#E7F4EE] mx-auto" />
+                  <Video className="w-10 h-10 text-[#9AD9BC] mx-auto" />
                   <p className="text-sm text-[#E7F4EE]">
                     Покажите лицевую сторону, бок с дозировкой и торец со сроком годности
                   </p>
@@ -464,19 +491,19 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
             {selectedFrames.length > 0 && (
               <div className="space-y-2">
-                <p className="text-sm font-semibold text-[#1C2421]">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
                   Отобрано {selectedFrames.length} самых чётких ракурса:
                 </p>
                 <div className="grid grid-cols-4 gap-2">
                   {selectedFrames.map((f, idx) => (
-                    <div key={f.id} className="rounded-xl overflow-hidden border border-[#E6E1D8] bg-white">
+                    <div key={f.id} className="rounded-xl overflow-hidden border border-[var(--border-soft)] bg-[var(--bg-surface)]">
                       <img
                         src={f.data}
                         alt={`Отобранный кадр ${idx + 1}`}
                         referrerPolicy="no-referrer"
                         className="w-full h-16 object-cover"
                       />
-                      <p className="text-[11px] font-mono-num text-center py-1 text-[#52605A]">
+                      <p className="text-[11px] font-mono-num text-center py-1 text-[var(--text-secondary)]">
                         Резкость {Math.round(f.sharpness)}
                       </p>
                     </div>
@@ -485,14 +512,14 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
               </div>
             )}
 
-            {scanError && <p className="text-sm font-medium text-[#C94436]">{scanError}</p>}
+            {scanError && <p className="text-sm font-medium text-[var(--danger-text)]">{scanError}</p>}
 
             <div className="flex flex-wrap gap-2.5">
               <button
                 type="button"
                 disabled={videoRecording || scanning}
                 onClick={handleStartRotationVideo}
-                className="senior-btn flex-1 min-h-[48px] px-4 rounded-xl bg-[#1C2421] hover:bg-[#2F3B36] text-white font-semibold"
+                className="senior-btn flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] font-semibold"
               >
                 {videoRecording ? 'Идёт съёмка...' : 'Старт записи (4 сек)'}
               </button>
@@ -506,7 +533,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                       selectedFrames[0].data === DEMO_MED_BOX_IMAGE,
                     )
                   }
-                  className="senior-btn flex-1 min-h-[48px] px-4 rounded-xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold flex items-center justify-center gap-2"
+                  className="senior-btn flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold flex items-center justify-center gap-2"
                 >
                   {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                   <span>{scanning ? 'Анализируем...' : 'Распознать по кадрам'}</span>
@@ -516,7 +543,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           </div>
         )}
 
-        {/* Mode 4: Manual Form & Visual Pill Builder */}
+        {/* Mode 4: Manual Form & Visual Pill Builder with Voice Input */}
         {mode === 'manual' && (
           <form onSubmit={handleSubmitManual} className="space-y-4">
             <PillBuilder
@@ -534,20 +561,37 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label htmlFor="med-name" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-name" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Название препарата *
                 </label>
-                <input
-                  id="med-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Например: Бисопролол"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    id="med-name"
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Например: Бисопролол"
+                    className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                  />
+                  {speechOk && (
+                    <button
+                      type="button"
+                      onClick={() => handleVoiceDictate('name')}
+                      aria-label="Надиктовать название препарата"
+                      title="Надиктовать голосом"
+                      className={`w-11 min-h-[46px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                        listeningField === 'name'
+                          ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                          : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
+                      }`}
+                    >
+                      {listeningField === 'name' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    </button>
+                  )}
+                </div>
               </div>
               <div>
-                <label htmlFor="med-dosage" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-dosage" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Дозировка *
                 </label>
                 <input
@@ -556,11 +600,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   value={dosage}
                   onChange={(e) => setDosage(e.target.value)}
                   placeholder="Например: 5 мг"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label htmlFor="med-inn" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-inn" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Действующее вещество (МНН)
                 </label>
                 <input
@@ -569,11 +613,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   value={inn}
                   onChange={(e) => setInn(e.target.value)}
                   placeholder="Например: Бисопролол (Bisoprolol)"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label htmlFor="med-expiry" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-expiry" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Срок годности
                 </label>
                 <input
@@ -581,11 +625,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   type="date"
                   value={expiryDate}
                   onChange={(e) => setExpiryDate(e.target.value)}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label htmlFor="med-qty" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-qty" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Количество в упаковке
                 </label>
                 <input
@@ -594,11 +638,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   min={1}
                   value={quantityTotal}
                   onChange={(e) => setQuantityTotal(Number(e.target.value))}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] font-mono-num text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label htmlFor="med-unit" className="block text-sm font-medium text-[#1C2421] mb-1">
+                <label htmlFor="med-unit" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                   Единица измерения
                 </label>
                 <input
@@ -607,40 +651,57 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   value={unit}
                   onChange={(e) => setUnit(e.target.value)}
                   placeholder="табл., капс., мл, доз"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="med-indications" className="block text-sm font-medium text-[#1C2421] mb-1">
+              <label htmlFor="med-indications" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
                 От чего помогает (для поиска по симптомам)
               </label>
-              <input
-                id="med-indications"
-                type="text"
-                value={indications}
-                onChange={(e) => setIndications(e.target.value)}
-                placeholder="Например: давление, пульс, от головы"
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6E1D8] text-[#1C2421]"
-              />
+              <div className="flex gap-1.5">
+                <input
+                  id="med-indications"
+                  type="text"
+                  value={indications}
+                  onChange={(e) => setIndications(e.target.value)}
+                  placeholder="Например: давление, пульс, от головы"
+                  className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                />
+                {speechOk && (
+                  <button
+                    type="button"
+                    onClick={() => handleVoiceDictate('indications')}
+                    aria-label="Надиктовать симптомы"
+                    title="Надиктовать голосом"
+                    className={`w-11 min-h-[46px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                      listeningField === 'indications'
+                        ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                        : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    {listeningField === 'indications' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
             </div>
 
             {formError && (
-              <p className="text-sm font-semibold text-[#C94436]">{formError}</p>
+              <p className="text-sm font-semibold text-[var(--danger-text)]">{formError}</p>
             )}
 
             <div className="flex flex-wrap justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={onClose}
-                className="senior-btn min-h-[48px] px-5 rounded-2xl border border-[#E6E1D8] bg-[#FAF8F5] text-[#1C2421] font-semibold"
+                className="senior-btn min-h-[48px] px-5 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)] font-semibold"
               >
                 Отмена
               </button>
               <button
                 type="submit"
-                className="senior-btn min-h-[48px] px-6 rounded-2xl bg-[#2E7D5B] hover:bg-[#25694B] text-white font-semibold"
+                className="senior-btn min-h-[48px] px-6 rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold"
               >
                 Сохранить в аптечку
               </button>

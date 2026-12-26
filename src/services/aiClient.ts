@@ -2,15 +2,48 @@ import type {
   AptetchkaDatabase,
   BoxScanItem,
   ChatMessage,
+  DiagnosisExtractionResult,
+  FamilyMember,
   PrescriptionScanResult,
 } from '../types/models';
 import { DEMO_BOX_SCAN_RESULT, DEMO_PRESCRIPTION_SCAN_RESULT } from '../data/seedData';
-import { detectRedFlags, evaluateMedicationSafety } from '../utils/safetyEngine';
+import {
+  DEMO_DOCTOR_CONCLUSION_RESULT,
+  extractDiagnosesOffline,
+} from '../utils/diagnosisExtractor';
+import { detectRedFlags } from '../utils/safetyEngine';
 import { getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
+import { answerOfflineAssistant } from '../utils/offlineAiEngine';
+import { isRunningInNativeApk } from '../utils/nativeBridge';
 
-export async function checkAiHealth(): Promise<{ available: boolean; model?: string }> {
+export function resolveApiUrl(path: string, apiBaseUrl?: string): string {
+  const base = (apiBaseUrl || '').trim().replace(/\/+$/, '');
+  if (base) {
+    return `${base}${path}`;
+  }
+  return path;
+}
+
+export function canReachBackend(apiBaseUrl?: string): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (isRunningInNativeApk() && !(apiBaseUrl || '').trim()) {
+    return false;
+  }
+  return true;
+}
+
+export async function checkAiHealth(apiBaseUrl?: string): Promise<{
+  available: boolean;
+  model?: string;
+  isApkWithoutServer?: boolean;
+}> {
+  if (isRunningInNativeApk() && !(apiBaseUrl || '').trim()) {
+    return { available: false, isApkWithoutServer: true };
+  }
   try {
-    const res = await fetch('/api/ai/health');
+    const res = await fetch(resolveApiUrl('/api/ai/health', apiBaseUrl));
     if (!res.ok) return { available: false };
     return await res.json();
   } catch {
@@ -21,49 +54,118 @@ export async function checkAiHealth(): Promise<{ available: boolean; model?: str
 export async function scanMedicineBox(
   images: string[],
   demoMode: boolean,
+  apiBaseUrl?: string,
 ): Promise<{ items: BoxScanItem[]; isDemo: boolean }> {
-  if (demoMode) {
-    await new Promise((r) => setTimeout(r, 550));
+  if (demoMode || !canReachBackend(apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 450));
     return { items: DEMO_BOX_SCAN_RESULT.items, isDemo: true };
   }
 
-  const res = await fetch('/api/ai/scan-box', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ images }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Не удалось распознать упаковку');
+  try {
+    const res = await fetch(resolveApiUrl('/api/ai/scan-box', apiBaseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ images }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось распознать упаковку');
+    }
+    return { items: Array.isArray(data.items) ? data.items : [], isDemo: false };
+  } catch (err) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { items: DEMO_BOX_SCAN_RESULT.items, isDemo: true };
+    }
+    throw err;
   }
-  return { items: Array.isArray(data.items) ? data.items : [], isDemo: false };
 }
 
 export async function scanPrescriptionImage(
   image: string,
   demoMode: boolean,
+  apiBaseUrl?: string,
 ): Promise<{ result: PrescriptionScanResult; isDemo: boolean }> {
-  if (demoMode) {
-    await new Promise((r) => setTimeout(r, 650));
+  if (demoMode || !canReachBackend(apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 500));
     return { result: DEMO_PRESCRIPTION_SCAN_RESULT, isDemo: true };
   }
 
-  const res = await fetch('/api/ai/scan-prescription', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Не удалось распознать рецепт');
+  try {
+    const res = await fetch(resolveApiUrl('/api/ai/scan-prescription', apiBaseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось распознать рецепт');
+    }
+    return { result: data as PrescriptionScanResult, isDemo: false };
+  } catch (err) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { result: DEMO_PRESCRIPTION_SCAN_RESULT, isDemo: true };
+    }
+    throw err;
   }
-  return { result: data as PrescriptionScanResult, isDemo: false };
 }
 
-function buildContextSummary(db: AptetchkaDatabase): string {
+export async function extractDiagnosesFromInput(params: {
+  text?: string;
+  image?: string;
+  demoMode: boolean;
+  apiBaseUrl?: string;
+  forceDemoDoc?: boolean;
+}): Promise<{ result: DiagnosisExtractionResult; usedOffline: boolean }> {
+  if (params.forceDemoDoc) {
+    await new Promise((r) => setTimeout(r, 400));
+    return { result: DEMO_DOCTOR_CONCLUSION_RESULT, usedOffline: true };
+  }
+
+  // If offline or demoMode: run instant local Russian diagnosis extractor on text, or demo doc on image
+  if (params.demoMode || !canReachBackend(params.apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 300));
+    if (params.text && params.text.trim()) {
+      return { result: extractDiagnosesOffline(params.text), usedOffline: true };
+    }
+    return { result: DEMO_DOCTOR_CONCLUSION_RESULT, usedOffline: true };
+  }
+
+  try {
+    const res = await fetch(resolveApiUrl('/api/ai/extract-diagnoses', params.apiBaseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: params.text, image: params.image }),
+    });
+    if (!res.ok) {
+      if (params.text && params.text.trim()) {
+        return { result: extractDiagnosesOffline(params.text), usedOffline: true };
+      }
+      return { result: DEMO_DOCTOR_CONCLUSION_RESULT, usedOffline: true };
+    }
+    const data = (await res.json()) as DiagnosisExtractionResult;
+    return {
+      result: {
+        diagnoses: Array.isArray(data.diagnoses) ? data.diagnoses : [],
+        allergies: Array.isArray(data.allergies) ? data.allergies : [],
+        doctor_info: data.doctor_info,
+        date_issued: data.date_issued,
+        summary: data.summary,
+      },
+      usedOffline: false,
+    };
+  } catch {
+    if (params.text && params.text.trim()) {
+      return { result: extractDiagnosesOffline(params.text), usedOffline: true };
+    }
+    return { result: DEMO_DOCTOR_CONCLUSION_RESULT, usedOffline: true };
+  }
+}
+
+function buildContextSummary(db: AptetchkaDatabase, activeMember?: FamilyMember): string {
   const today = toIsoDate(new Date());
+  const memberId = activeMember?.id || db.active_member_id;
   const activeCourseLines = db.courses
-    .filter((c) => c.is_active)
+    .filter((c) => c.is_active && (!c.member_id || c.member_id === memberId))
     .map((c) => {
       const med = db.medications.find((m) => m.id === c.medication_id);
       if (!med) return null;
@@ -71,134 +173,46 @@ function buildContextSummary(db: AptetchkaDatabase): string {
     })
     .filter(Boolean);
 
+  const memberConditions = (db.medical_conditions || [])
+    .filter((c) => c.member_id === memberId)
+    .map((c) => `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''} [${c.status}]`);
+
   const stockLines = db.medications.map((m) => {
     const exp = getExpiryInfo(m.expiry_date, today);
     const expNote = exp.status === 'expired' ? 'ПРОСРОЧЕН' : `годен до ${m.expiry_date}`;
     return `- ${m.name} (${m.inn}, ${m.dosage}): остаток ${m.quantity_current} ${m.unit}, ${expNote}. От чего: ${m.indications}`;
   });
 
+  const pName = activeMember?.name || db.profile.name;
+  const pYear = activeMember?.birth_year ?? db.profile.birth_year;
+  const pBlood = activeMember?.blood_type;
+  const pChron = activeMember?.chronic_conditions || db.profile.chronic_conditions;
+  const pAllergy = activeMember?.allergies || db.profile.allergies;
+
   const profileLine = [
-    db.profile.name ? `Имя: ${db.profile.name}` : '',
-    db.profile.birth_year ? `Год рождения: ${db.profile.birth_year}` : '',
-    db.profile.chronic_conditions ? `Особенности: ${db.profile.chronic_conditions}` : '',
-    db.profile.allergies ? `Аллергии: ${db.profile.allergies}` : '',
+    pName ? `Пациент: ${pName}` : '',
+    pYear ? `Год рождения: ${pYear}` : '',
+    pBlood ? `Группа крови: ${pBlood}` : '',
+    pChron ? `Особенности: ${pChron}` : '',
+    pAllergy ? `Аллергии: ${pAllergy}` : '',
   ]
     .filter(Boolean)
     .join('; ');
 
   return [
     profileLine ? `Профиль: ${profileLine}` : 'Профиль не заполнен',
+    `Диагнозы из медкарты:\n${memberConditions.length ? memberConditions.join('\n') : 'Не указаны'}`,
     `Активные курсы:\n${activeCourseLines.length ? activeCourseLines.join('\n') : 'Нет активных курсов'}`,
     `Домашняя аптечка:\n${stockLines.length ? stockLines.join('\n') : 'Аптечка пуста'}`,
   ].join('\n\n');
-}
-
-function buildDemoAssistantAnswer(question: string, db: AptetchkaDatabase): {
-  answer: string;
-  hasWarning: boolean;
-} {
-  const q = question.toLowerCase();
-  const today = toIsoDate(new Date());
-  const activeMeds = db.courses
-    .filter((c) => c.is_active)
-    .map((c) => db.medications.find((m) => m.id === c.medication_id))
-    .filter((m): m is NonNullable<typeof m> => Boolean(m));
-
-  const alerts = evaluateMedicationSafety(activeMeds);
-
-  if (q.includes('совместим') || q.includes('проверить') || q.includes('конфликт')) {
-    if (activeMeds.length === 0) {
-      return {
-        answer:
-          'У вас пока нет активных курсов для проверки. Добавьте препараты в раздел «Рецепты и курсы», и я сразу проверю их на дубли по действующему веществу и возможные взаимодействия.',
-        hasWarning: false,
-      };
-    }
-    const listText = activeMeds.map((m) => `${m.name} (${m.inn})`).join(', ');
-    if (alerts.length === 0) {
-      return {
-        answer: `Я проверил ваши активные курсы: ${listText}.\n\nДублей по действующему веществу (МНН) не найдено. Опасных конфликтов между этими препаратами не выявлено. Помните: перед добавлением нового обезболивающего или витаминов лучше уточнить совместимость у врача.`,
-        hasWarning: false,
-      };
-    }
-    const alertText = alerts.map((a) => `• ${a.title}: ${a.description}`).join('\n');
-    return {
-      answer: `Я проверил ваши текущие курсы (${listText}). Вот на что важно обратить внимание:\n\n${alertText}\n\nНе отменяйте назначенные препараты самостоятельно — при следующем визите покажите этот список лечащему врачу.`,
-      hasWarning: true,
-    };
-  }
-
-  if (q.includes('кофе') || q.includes('грейпфрут') || q.includes('ед') || q.includes('алкогол')) {
-    const foodAlerts = alerts.filter((a) => a.category === 'food_alcohol');
-    if (foodAlerts.length > 0) {
-      const notes = foodAlerts.map((a) => `• ${a.title}: ${a.description}`).join('\n');
-      return {
-        answer: `По вашим активным препаратам есть важные ограничения по питанию:\n\n${notes}\n\nОбщее правило: запивайте таблетки только чистой водой, а кофе лучше пить не раньше чем через 30–40 минут после приёма лекарств.`,
-        hasWarning: true,
-      };
-    }
-    return {
-      answer:
-        'Для большинства лекарств лучшее правило — запивать таблетки чистой питьевой водой, а не кофе, крепким чаем или соком. Между утренним приёмом лекарств и чашкой кофе желательно выдержать 30–40 минут.',
-      hasWarning: false,
-    };
-  }
-
-  if (q.includes('голов') || q.includes('боль') || q.includes('температур') || q.includes('живот') || q.includes('аптечк')) {
-    const matched = db.medications.filter((m) => {
-      const hay = `${m.name} ${m.inn} ${m.indications}`.toLowerCase();
-      if (q.includes('голов')) return hay.includes('голов') || hay.includes('боль');
-      if (q.includes('температур')) return hay.includes('температур') || hay.includes('жар');
-      if (q.includes('живот') || q.includes('желуд') || q.includes('изжог')) {
-        return hay.includes('живот') || hay.includes('желуд') || hay.includes('изжог');
-      }
-      return true;
-    });
-
-    const validMeds = matched.filter((m) => getExpiryInfo(m.expiry_date, today).status !== 'expired');
-    if (validMeds.length > 0) {
-      const lines = validMeds
-        .slice(0, 3)
-        .map((m) => `• ${m.name} (${m.dosage}) — остаток ${m.quantity_current} ${m.unit}. ${m.simple_guide.purpose} ${m.simple_guide.with_food}`)
-        .join('\n');
-      return {
-        answer: `В вашей домашней аптечке нашлись подходящие препараты с действующим сроком годности:\n\n${lines}\n\nЕсли головная боль сопровождается резким скачком давления, сначала измерьте давление тонометром и запишите его в «Дневник».`,
-        hasWarning: false,
-      };
-    }
-    return {
-      answer:
-        'В вашей домашней аптечке сейчас нет действующего препарата по этому запросу (или его срок годности истёк). Обратитесь к врачу или в аптеку за подбором безопасного средства с учётом ваших постоянных курсов.',
-      hasWarning: false,
-    };
-  }
-
-  if (q.includes('рецепт') || q.includes('объясн')) {
-    const lastRx = db.prescriptions[0];
-    if (lastRx) {
-      return {
-        answer: `Ваш последний сохранённый рецепт: «${lastRx.title}» (${lastRx.doctor_info}, дата: ${lastRx.date_issued}).\n\nКомментарий врача: ${lastRx.notes || 'без дополнительных примечаний'}.\n\nЧтобы я проверил каждое назначение по пунктам, вы всегда можете отсканировать новый бумажный рецепт во вкладке «Рецепты» — я разберу врачебные сокращения и сравню их с вашей домашней аптечкой.`,
-        hasWarning: false,
-      };
-    }
-    return {
-      answer:
-        'В архиве пока нет сохранённых рецептов. Откройте вкладку «Рецепты» и нажмите «Сфотографировать рецепт» — я помогу расшифровать почерк и составить расписание.',
-      hasWarning: false,
-    };
-  }
-
-  return {
-    answer: `Я учёл ваш профиль и активные курсы (${activeMeds.length} шт.). Для точной оценки нового симптома или изменения дозировки всегда советуйтесь с лечащим врачом — я не ставлю диагнозы и не отменяю назначения.\n\nВы можете спросить меня о совместимости ваших лекарств, о том, что есть в аптечке от конкретного симптома, или о правилах приёма с едой.`,
-    hasWarning: alerts.some((a) => a.severity === 'critical'),
-  };
 }
 
 export async function askMedicalAssistant(
   question: string,
   db: AptetchkaDatabase,
   history: ChatMessage[],
-): Promise<{ answer: string; hasWarning: boolean; isEmergency: boolean }> {
+  activeMember?: FamilyMember,
+): Promise<{ answer: string; hasWarning: boolean; isEmergency: boolean; usedOffline?: boolean }> {
   const redFlags = detectRedFlags(question);
 
   if (redFlags.isEmergency) {
@@ -209,34 +223,88 @@ export async function askMedicalAssistant(
     };
   }
 
-  if (db.settings.demo_mode) {
-    await new Promise((r) => setTimeout(r, 450));
-    const demo = buildDemoAssistantAnswer(question, db);
-    return { ...demo, isEmergency: false };
+  // Automatic 100% offline engine when Demo Mode is on, offline, or APK without backend URL
+  if (db.settings.demo_mode || !canReachBackend(db.settings.api_base_url)) {
+    await new Promise((r) => setTimeout(r, 320));
+    const offline = answerOfflineAssistant(question, db, activeMember);
+    return { ...offline, isEmergency: false, usedOffline: true };
   }
 
-  const context = buildContextSummary(db);
-  const res = await fetch('/api/ai/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      question,
-      context,
-      history: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Не удалось получить ответ от помощника');
+  try {
+    const context = buildContextSummary(db, activeMember);
+    const res = await fetch(resolveApiUrl('/api/ai/chat', db.settings.api_base_url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question,
+        context,
+        history: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      // Seamless fallback to offline Russian pharmacopoeia if server unavailable
+      if (res.status === 503) {
+        const offline = answerOfflineAssistant(question, db, activeMember);
+        return { ...offline, isEmergency: false, usedOffline: true };
+      }
+      throw new Error(data.error || 'Не удалось получить ответ от помощника');
+    }
+
+    const answerText = String(data.answer || '');
+    const hasWarning = /внимание|осторожно|нельзя|противопоказ|103|112|дубл/i.test(answerText);
+
+    return {
+      answer: answerText,
+      hasWarning,
+      isEmergency: false,
+      usedOffline: false,
+    };
+  } catch {
+    // Offline resilience: never leave a senior user with a dead error screen when internet drops
+    const offline = answerOfflineAssistant(question, db, activeMember);
+    return { ...offline, isEmergency: false, usedOffline: true };
+  }
+}
+
+export async function sendCareTelegramAlert(params: {
+  botToken: string;
+  chatId: string;
+  text: string;
+  apiBaseUrl?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { botToken, chatId, text, apiBaseUrl } = params;
+  // Inside APK without a hosted backend, call Telegram Bot API directly from client
+  if (isRunningInNativeApk() && !(apiBaseUrl || '').trim()) {
+    try {
+      const tgRes = await fetch(
+        `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text }),
+        },
+      );
+      const data = await tgRes.json();
+      if (!tgRes.ok || !data.ok) {
+        return { ok: false, error: data.description || 'Telegram отклонил отправку.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Нет связи с Telegram API.' };
+    }
   }
 
-  const answerText = String(data.answer || '');
-  const hasWarning =
-    /внимание|осторожно|нельзя|противопоказ|103|112|дубл/i.test(answerText);
-
-  return {
-    answer: answerText,
-    hasWarning,
-    isEmergency: false,
-  };
+  try {
+    const res = await fetch(resolveApiUrl('/api/care/telegram-alert', apiBaseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botToken, chatId, text }),
+    });
+    const data = await res.json();
+    if (!res.ok) return { ok: false, error: data.error || 'Ошибка отправки в Telegram.' };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Не удалось связаться с сервером Telegram.' };
+  }
 }

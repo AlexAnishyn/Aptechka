@@ -2,6 +2,7 @@ import type {
   AppSettings,
   AptetchkaDatabase,
   BoxScanItem,
+  FamilyMember,
   PrescriptionScanResult,
   UserProfile,
 } from '../types/models';
@@ -17,13 +18,53 @@ export const DEFAULT_PROFILE: UserProfile = {
   allergies: 'Пенициллин — уточнять у врача, мёд',
 };
 
+export const DEFAULT_FAMILY_MEMBER: FamilyMember = {
+  id: 'member-primary',
+  name: 'Татьяна Васильевна',
+  relation: 'self',
+  birth_year: 1958,
+  blood_type: 'A(II) Rh+',
+  height_cm: 164,
+  weight_kg: 68,
+  oms_policy: '7700 4512 8901 2345',
+  chronic_conditions: 'Артериальная гипертензия I–II ст., хронический гастрит',
+  allergies: 'Пенициллин — уточнять у врача, мёд',
+  doctor_notes: 'Участковый терапевт: Петров С.А., каб. 214, Поликлиника №45',
+  phone: '',
+  avatar_color: '#2E7D5B',
+  created_at: new Date().toISOString(),
+};
+
+export const SECOND_DEMO_MEMBER: FamilyMember = {
+  id: 'member-spouse',
+  name: 'Николай Петрович',
+  relation: 'spouse',
+  birth_year: 1956,
+  blood_type: 'O(I) Rh+',
+  height_cm: 176,
+  weight_kg: 82,
+  oms_policy: '7700 8821 4410 9120',
+  chronic_conditions: 'Повышенный холестерин, профилактика сердца',
+  allergies: 'Не выявлены',
+  doctor_notes: 'Кардиолог: Смирнова Е.В., плановый контроль раз в 6 месяцев',
+  phone: '+7 (916) 555-12-90',
+  avatar_color: '#1D6E8C',
+  created_at: new Date().toISOString(),
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   senior_mode: false,
+  theme_mode: 'light',
+  theme_style: 'mosaic',
+  voice_engine: 'ai_natural',
+  voice_preset: 'kore_warm',
+  speech_rate: 0.95,
   voice_readout: true,
   fullscreen_alarm_override: true,
   low_stock_threshold: 5,
   expiry_warning_days: 60,
   demo_mode: true,
+  api_base_url: '',
   onboarding_completed: false,
   care: {
     contact_name: 'Елена (дочь)',
@@ -36,8 +77,20 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export function createEmptyDatabase(seniorMode = false): AptetchkaDatabase {
+  const selfMember: FamilyMember = {
+    id: 'member-primary',
+    name: 'Мой профиль',
+    relation: 'self',
+    birth_year: null,
+    chronic_conditions: '',
+    allergies: '',
+    avatar_color: '#2E7D5B',
+    created_at: new Date().toISOString(),
+  };
   return {
-    version: 1,
+    version: 3,
+    active_member_id: selfMember.id,
+    family_members: [selfMember],
     profile: { name: '', birth_year: null, chronic_conditions: '', allergies: '' },
     settings: {
       ...DEFAULT_SETTINGS,
@@ -48,13 +101,14 @@ export function createEmptyDatabase(seniorMode = false): AptetchkaDatabase {
     courses: [],
     intake_logs: [],
     prescriptions: [],
+    medical_conditions: [],
     health_diary: [],
     chat_messages: [
       {
         id: 'welcome-1',
         role: 'assistant',
         content:
-          'Здравствуйте! Я ваш помощник в приложении «Аптечка». Помогу проверить совместимость лекарств, найти нужный препарат в домашнем шкафу по симптомам и объяснить назначения врача простыми словами. О чём вы хотите спросить?',
+          'Здравствуйте! Я ваш помощник в приложении «Аптечка». Работаю даже без интернета: проверю совместимость лекарств, подскажу что есть в домашней аптечке по симптомам и помогу вести медкарту и дневник всей семьи.',
         has_warning: false,
         created_at: new Date().toISOString(),
       },
@@ -77,7 +131,9 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
   const fiveDaysAgo = addDays(now, -5);
 
   return {
-    version: 1,
+    version: 2,
+    active_member_id: DEFAULT_FAMILY_MEMBER.id,
+    family_members: [{ ...DEFAULT_FAMILY_MEMBER }, { ...SECOND_DEMO_MEMBER }],
     profile: { ...DEFAULT_PROFILE },
     settings: {
       ...DEFAULT_SETTINGS,
@@ -228,6 +284,7 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
     courses: [
       {
         id: 'course-omeprazole',
+        member_id: 'member-primary',
         medication_id: 'med-omeprazole',
         dose_amount: 1,
         dose_text: '1 капсула (20 мг)',
@@ -241,6 +298,7 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
       },
       {
         id: 'course-amlodipine',
+        member_id: 'member-primary',
         medication_id: 'med-amlodipine',
         dose_amount: 1,
         dose_text: '1 таблетка (5 мг)',
@@ -253,6 +311,7 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
       },
       {
         id: 'course-cardiomagnyl',
+        member_id: 'member-primary',
         medication_id: 'med-cardiomagnyl',
         dose_amount: 1,
         dose_text: '1 таблетка (75 мг)',
@@ -265,6 +324,7 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
       },
       {
         id: 'course-atorvastatin',
+        member_id: 'member-primary',
         medication_id: 'med-atorvastatin',
         dose_amount: 1,
         dose_text: '1 таблетка (20 мг)',
@@ -273,6 +333,33 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         days_of_week: [1, 2, 3, 4, 5, 6, 7],
         start_date: addDays(now, -14),
         end_date: addDays(now, 16),
+        is_critical: false,
+        is_active: true,
+      },
+      {
+        id: 'course-spouse-cardio',
+        member_id: 'member-spouse',
+        medication_id: 'med-cardiomagnyl',
+        dose_amount: 1,
+        dose_text: '1 таблетка (75 мг)',
+        meal_relation: 'after_meal',
+        times: ['20:00'],
+        days_of_week: [1, 2, 3, 4, 5, 6, 7],
+        start_date: addDays(now, -20),
+        is_critical: true,
+        is_active: true,
+      },
+      {
+        id: 'course-spouse-statin',
+        member_id: 'member-spouse',
+        medication_id: 'med-atorvastatin',
+        dose_amount: 1,
+        dose_text: '1 таблетка (20 мг)',
+        meal_relation: 'anytime',
+        times: ['21:00'],
+        days_of_week: [1, 2, 3, 4, 5, 6, 7],
+        start_date: addDays(now, -10),
+        end_date: addDays(now, 20),
         is_critical: false,
         is_active: true,
       },
@@ -337,12 +424,51 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
     prescriptions: [
       {
         id: 'rx-archive-1',
+        member_id: 'member-primary',
         title: 'Плановый осмотр терапевта',
         doctor_info: 'Петров С.А., терапевт, Поликлиника №45',
         date_issued: addDays(now, -14),
         image_path: DEMO_PRESCRIPTION_IMAGE,
         notes: 'Контроль давления утром и вечером, повторный приём через месяц.',
         created_at: new Date(now.getTime() - 14 * 86_400_000).toISOString(),
+      },
+    ],
+    medical_conditions: [
+      {
+        id: 'cond-1',
+        member_id: 'member-primary',
+        name: 'Артериальная гипертензия I–II ст.',
+        icd_code: 'I10',
+        status: 'chronic',
+        diagnosed_date: addDays(now, -380),
+        doctor_info: 'Петров С.А., терапевт',
+        source: 'prescription',
+        notes: 'Базовая терапия Амлодипином, контроль АД утром и вечером.',
+        created_at: new Date(now.getTime() - 380 * 86_400_000).toISOString(),
+      },
+      {
+        id: 'cond-2',
+        member_id: 'member-primary',
+        name: 'Хронический гастрит (ремиссия)',
+        icd_code: 'K29',
+        status: 'remission',
+        diagnosed_date: addDays(now, -190),
+        doctor_info: 'Гастроэнтеролог, Поликлиника №45',
+        source: 'document_photo',
+        notes: 'Приём Омепразола курсами, избегать обезболивающих на голодный желудок.',
+        created_at: new Date(now.getTime() - 190 * 86_400_000).toISOString(),
+      },
+      {
+        id: 'cond-3',
+        member_id: 'member-spouse',
+        name: 'Дислипидемия (повышенный холестерин)',
+        icd_code: 'E78',
+        status: 'chronic',
+        diagnosed_date: addDays(now, -220),
+        doctor_info: 'Смирнова Е.В., кардиолог',
+        source: 'document_photo',
+        notes: 'Аторвастатин 20 мг вечером, контроль биохимии раз в полгода.',
+        created_at: new Date(now.getTime() - 220 * 86_400_000).toISOString(),
       },
     ],
     health_diary: [
@@ -505,7 +631,16 @@ export const DEMO_BOX_SCAN_RESULT: { items: BoxScanItem[] } = {
 export const DEMO_PRESCRIPTION_SCAN_RESULT: PrescriptionScanResult = {
   doctor_info: 'Петров С.А., Поликлиника №45, г. Москва',
   date_issued: '2026-12-20',
-  overall_notes: 'Обильное тёплое питьё, контроль температуры тела 2 раза в день.',
+  overall_notes: 'Острый бронхит. Обильное тёплое питьё, контроль температуры тела 2 раза в день.',
+  detected_diagnoses: [
+    {
+      name: 'Острый бронхит',
+      icd_code: 'J20',
+      status: 'active',
+      notes: 'Распознано из бланка рецепта терапевта Петрова С.А.',
+      confidence: 0.91,
+    },
+  ],
   prescribed_items: [
     {
       name: 'Амоксиклав',
