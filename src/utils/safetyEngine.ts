@@ -271,6 +271,15 @@ export function detectRedFlags(text: string): RedFlagDetection {
     }
   }
 
+  // Check low blood oxygen saturation (SpO2 < 92%)
+  const spo2Match = normalized.match(/(?:кислород[а-яё]*|сатурац[а-яё]*|spo2)\D{0,10}(\d{2,3})/i);
+  if (spo2Match) {
+    const spo2 = Number(spo2Match[1]);
+    if (spo2 >= 50 && spo2 < 92) {
+      reasons.push(`низкий уровень кислорода в крови (SpO2 ${spo2}%)`);
+    }
+  }
+
   return {
     isEmergency: reasons.length > 0,
     reasons,

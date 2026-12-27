@@ -44,17 +44,25 @@
     --taken-border: #86D4A8;
 
     --period-morning-bg: #FFF5E4;
-    --period-morning-border: #EAC58A;
+    --period-morning-border: #D97706;
     --period-morning-accent: #B26208;
+    --period-morning-hdr: #D97706;
+    --period-morning-hdr-text: #FFFFFF;
     --period-day-bg: #E6F6F0;
-    --period-day-border: #96D4BE;
+    --period-day-border: #0D9488;
     --period-day-accent: #186E50;
+    --period-day-hdr: #0D9488;
+    --period-day-hdr-text: #FFFFFF;
     --period-evening-bg: #EAF0FE;
-    --period-evening-border: #A9C0F5;
+    --period-evening-border: #2563EB;
     --period-evening-accent: #2E4DA8;
+    --period-evening-hdr: #2563EB;
+    --period-evening-hdr-text: #FFFFFF;
     --period-night-bg: #F3EBFC;
-    --period-night-border: #C9B0EC;
+    --period-night-border: #6D28D9;
     --period-night-accent: #623BA1;
+    --period-night-hdr: #6D28D9;
+    --period-night-hdr-text: #FFFFFF;
 
     /* 6 vibrant harmonious card slots for Bento Mosaic */
     --med-0-bg: #FFF9EB;
@@ -389,15 +397,23 @@
     --period-morning-bg: #FFF7D6;
     --period-morning-border: #8A5300;
     --period-morning-accent: #6E4200;
+    --period-morning-hdr: #8A5300;
+    --period-morning-hdr-text: #FFFFFF;
     --period-day-bg: #E7F3FF;
     --period-day-border: #0047AB;
     --period-day-accent: #003580;
+    --period-day-hdr: #0047AB;
+    --period-day-hdr-text: #FFFFFF;
     --period-evening-bg: #F0ECFF;
     --period-evening-border: #3B2299;
     --period-evening-accent: #2D187A;
+    --period-evening-hdr: #3B2299;
+    --period-evening-hdr-text: #FFFFFF;
     --period-night-bg: #F2F2F2;
     --period-night-border: #111111;
     --period-night-accent: #000000;
+    --period-night-hdr: #111111;
+    --period-night-hdr-text: #FFFFFF;
 
     --med-0-bg: #FFFFFF;
     --med-0-border: #000000;
@@ -455,17 +471,25 @@
     --taken-border: #2E6F54;
 
     --period-morning-bg: #261E13;
-    --period-morning-border: #634922;
+    --period-morning-border: #D97706;
     --period-morning-accent: #F7C26E;
+    --period-morning-hdr: #B45309;
+    --period-morning-hdr-text: #FFFBEB;
     --period-day-bg: #122620;
-    --period-day-border: #2A5C4C;
+    --period-day-border: #14B8A6;
     --period-day-accent: #6FE0B3;
+    --period-day-hdr: #0F766E;
+    --period-day-hdr-text: #F0FDFA;
     --period-evening-bg: #161F36;
-    --period-evening-border: #334A7D;
+    --period-evening-border: #3B82F6;
     --period-evening-accent: #95B4FA;
+    --period-evening-hdr: #1D4ED8;
+    --period-evening-hdr-text: #EFF6FF;
     --period-night-bg: #211833;
-    --period-night-border: #4D3873;
+    --period-night-border: #8B5CF6;
     --period-night-accent: #CAAEF9;
+    --period-night-hdr: #5B21B6;
+    --period-night-hdr-text: #F5F3FF;
 
     /* 6 rich distinct dark jewel-tinted cards */
     --med-0-bg: #251E15;
@@ -749,15 +773,23 @@
     --period-morning-bg: #241A00;
     --period-morning-border: #FFD400;
     --period-morning-accent: #FFE047;
+    --period-morning-hdr: #FFD400;
+    --period-morning-hdr-text: #000000;
     --period-day-bg: #001F33;
     --period-day-border: #5CC8FF;
     --period-day-accent: #82D6FF;
+    --period-day-hdr: #5CC8FF;
+    --period-day-hdr-text: #000000;
     --period-evening-bg: #1B1236;
     --period-evening-border: #BBA3FF;
     --period-evening-accent: #D1C0FF;
+    --period-evening-hdr: #BBA3FF;
+    --period-evening-hdr-text: #000000;
     --period-night-bg: #141414;
     --period-night-border: #FFFFFF;
     --period-night-accent: #FFFFFF;
+    --period-night-hdr: #FFFFFF;
+    --period-night-hdr-text: #000000;
 
     --med-0-bg: #0F0F0F;
     --med-0-border: #FFFFFF;
@@ -833,6 +865,15 @@
   border-width: var(--border-w);
   border-style: solid;
   box-shadow: var(--shadow-med);
+}
+
+.app-period-block {
+  border-radius: var(--radius-card);
+  border-width: 2px;
+  border-left-width: 6px;
+  border-style: solid;
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
 }
 
 .app-med-card[data-slot="0"] {

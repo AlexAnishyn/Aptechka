@@ -53,11 +53,11 @@ export async function checkAiHealth(apiBaseUrl?: string): Promise<{
 
 export async function scanMedicineBox(
   images: string[],
-  demoMode: boolean,
+  forceDemoSample = false,
   apiBaseUrl?: string,
 ): Promise<{ items: BoxScanItem[]; isDemo: boolean }> {
-  if (demoMode || !canReachBackend(apiBaseUrl)) {
-    await new Promise((r) => setTimeout(r, 450));
+  if (forceDemoSample || !canReachBackend(apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 400));
     return { items: DEMO_BOX_SCAN_RESULT.items, isDemo: true };
   }
 
@@ -69,6 +69,9 @@ export async function scanMedicineBox(
     });
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 503) {
+        return { items: DEMO_BOX_SCAN_RESULT.items, isDemo: true };
+      }
       throw new Error(data.error || 'Не удалось распознать упаковку');
     }
     return { items: Array.isArray(data.items) ? data.items : [], isDemo: false };
@@ -82,11 +85,11 @@ export async function scanMedicineBox(
 
 export async function scanPrescriptionImage(
   image: string,
-  demoMode: boolean,
+  forceDemoSample = false,
   apiBaseUrl?: string,
 ): Promise<{ result: PrescriptionScanResult; isDemo: boolean }> {
-  if (demoMode || !canReachBackend(apiBaseUrl)) {
-    await new Promise((r) => setTimeout(r, 500));
+  if (forceDemoSample || !canReachBackend(apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 450));
     return { result: DEMO_PRESCRIPTION_SCAN_RESULT, isDemo: true };
   }
 
@@ -98,6 +101,9 @@ export async function scanPrescriptionImage(
     });
     const data = await res.json();
     if (!res.ok) {
+      if (res.status === 503) {
+        return { result: DEMO_PRESCRIPTION_SCAN_RESULT, isDemo: true };
+      }
       throw new Error(data.error || 'Не удалось распознать рецепт');
     }
     return { result: data as PrescriptionScanResult, isDemo: false };
@@ -112,18 +118,17 @@ export async function scanPrescriptionImage(
 export async function extractDiagnosesFromInput(params: {
   text?: string;
   image?: string;
-  demoMode: boolean;
+  demoMode?: boolean;
   apiBaseUrl?: string;
   forceDemoDoc?: boolean;
 }): Promise<{ result: DiagnosisExtractionResult; usedOffline: boolean }> {
   if (params.forceDemoDoc) {
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 350));
     return { result: DEMO_DOCTOR_CONCLUSION_RESULT, usedOffline: true };
   }
 
-  // If offline or demoMode: run instant local Russian diagnosis extractor on text, or demo doc on image
-  if (params.demoMode || !canReachBackend(params.apiBaseUrl)) {
-    await new Promise((r) => setTimeout(r, 300));
+  if (!canReachBackend(params.apiBaseUrl)) {
+    await new Promise((r) => setTimeout(r, 250));
     if (params.text && params.text.trim()) {
       return { result: extractDiagnosesOffline(params.text), usedOffline: true };
     }
@@ -223,9 +228,9 @@ export async function askMedicalAssistant(
     };
   }
 
-  // Automatic 100% offline engine when Demo Mode is on, offline, or APK without backend URL
-  if (db.settings.demo_mode || !canReachBackend(db.settings.api_base_url)) {
-    await new Promise((r) => setTimeout(r, 320));
+  // Automatic 100% offline engine when offline or APK without backend URL
+  if (!canReachBackend(db.settings.api_base_url)) {
+    await new Promise((r) => setTimeout(r, 250));
     const offline = answerOfflineAssistant(question, db, activeMember);
     return { ...offline, isEmergency: false, usedOffline: true };
   }

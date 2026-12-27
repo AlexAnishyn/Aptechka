@@ -334,8 +334,8 @@ export function generateDoctorReportPdf(
         ? `АД ${row.value_primary}/${row.value_secondary}${row.pulse ? `, пульс ${row.pulse}` : ''}`
         : row.type === 'temp'
           ? `Темп. ${row.value_primary} °C`
-          : row.type === 'sugar'
-            ? `Сахар ${row.value_primary} ммоль/л`
+          : row.type === 'spo2'
+            ? `SpO2 ${row.value_primary}%`
             : 'Симптом';
     ctx.fillStyle = '#52605A';
     ctx.fillText(dt, margin + 16, y + 28);

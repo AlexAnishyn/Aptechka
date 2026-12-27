@@ -21,6 +21,7 @@ import type {
   SafetyAlert,
 } from '../types/models';
 import { DoctorReportModal } from '../components/DoctorReportModal';
+import { cleanTelHref } from '../components/FamilySwitcher';
 import { askMedicalAssistant } from '../services/aiClient';
 import { detectRedFlags } from '../utils/safetyEngine';
 import { calculateAdherencePercent } from '../utils/scheduleEngine';
@@ -49,8 +50,8 @@ const QUICK_PROMPTS = [
 
 const DIARY_TYPE_LABELS: Record<DiaryEntryType, string> = {
   bp: 'Давление и пульс',
+  spo2: 'Кислород (SpO₂)',
   temp: 'Температура',
-  sugar: 'Сахар крови',
   symptom: 'Самочувствие',
 };
 
@@ -156,7 +157,9 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const handleVoiceDiary = () => {
     if (listeningDiary) return;
     setListeningDiary(true);
-    setVoiceDiaryHint('Говорите, например: «давление 135 на 85, пульс 72» или «температура 37.2»');
+    setVoiceDiaryHint(
+      'Говорите, например: «давление 135 на 85, пульс 72», «кислород 98» или «температура 37.2»',
+    );
     const stop = startRussianVoiceInput(
       (transcript) => {
         const parsed = parseVoiceVitals(transcript);
@@ -169,16 +172,16 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           setVoiceDiaryHint(
             `Распознано давление: ${parsed.value_primary}/${parsed.value_secondary ?? '—'}${parsed.pulse ? `, пульс ${parsed.pulse}` : ''}. Проверьте и сохраните.`,
           );
+        } else if (parsed.type === 'spo2' && parsed.value_primary) {
+          setEntryType('spo2');
+          setValPrimary(String(parsed.value_primary));
+          setDiaryNote(parsed.note || transcript);
+          setVoiceDiaryHint(`Распознан кислород в крови (SpO₂): ${parsed.value_primary}%.`);
         } else if (parsed.type === 'temp' && parsed.value_primary) {
           setEntryType('temp');
           setValPrimary(String(parsed.value_primary));
           setDiaryNote(parsed.note || transcript);
           setVoiceDiaryHint(`Распознана температура: ${parsed.value_primary} °C.`);
-        } else if (parsed.type === 'sugar' && parsed.value_primary) {
-          setEntryType('sugar');
-          setValPrimary(String(parsed.value_primary));
-          setDiaryNote(parsed.note || transcript);
-          setVoiceDiaryHint(`Распознан сахар крови: ${parsed.value_primary} ммоль/л.`);
         } else {
           setDiaryNote(transcript);
           setVoiceDiaryHint(`Заметка записана голосом: «${transcript}».`);
@@ -188,7 +191,6 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       {
         extraVocab,
         apiBaseUrl: db.settings.api_base_url,
-        demoMode: db.settings.demo_mode,
       },
     );
     if (!stop) setListeningDiary(false);
@@ -206,9 +208,11 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       voicePreset: db.settings.voice_preset,
       speechRate: db.settings.speech_rate,
       apiBaseUrl: db.settings.api_base_url,
-      demoMode: db.settings.demo_mode,
-    }).catch(() => {});
-    window.setTimeout(() => setSpeakingId((prev) => (prev === id ? null : prev)), 10000);
+      onStart: () => setSpeakingId(id),
+      onEnd: () => setSpeakingId((prev) => (prev === id ? null : prev)),
+    }).catch(() => {
+      setSpeakingId((prev) => (prev === id ? null : prev));
+    });
   };
 
   const handleAddDiarySubmit = (e: React.FormEvent) => {
@@ -221,6 +225,8 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
 
     if (entryType === 'bp' && (pNum >= 180 || (sNum !== undefined && sNum >= 110))) {
       setEmergencyReasons([`зафиксировано высокое давление ${pNum}/${sNum ?? '—'} мм рт. ст.`]);
+    } else if (entryType === 'spo2' && pNum < 92) {
+      setEmergencyReasons([`низкий уровень кислорода в крови SpO₂ ${pNum}%`]);
     }
 
     onAddDiaryEntry({
@@ -258,11 +264,11 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           </div>
           <div className="flex flex-wrap gap-3">
             <a
-              href="tel:103"
+              href={cleanTelHref(db.settings.care.emergency_phone || '103')}
               className="senior-btn min-h-[52px] px-6 rounded-2xl bg-white text-[#B23326] font-bold inline-flex items-center gap-2"
             >
               <PhoneCall className="w-5 h-5" />
-              <span>Позвонить 103 (Скорая)</span>
+              <span>Позвонить {db.settings.care.emergency_phone || '103'} (Скорая)</span>
             </a>
             <a
               href="tel:112"
@@ -273,7 +279,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             </a>
             {db.settings.care.contact_phone && (
               <a
-                href={`tel:${db.settings.care.contact_phone}`}
+                href={cleanTelHref(db.settings.care.contact_phone)}
                 className="senior-btn min-h-[52px] px-5 rounded-2xl bg-white/15 hover:bg-white/25 text-white font-semibold inline-flex items-center gap-2"
               >
                 <PhoneCall className="w-4 h-4" />
@@ -532,10 +538,10 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                     if (t === 'bp') {
                       setValPrimary('125');
                       setValSecondary('80');
+                    } else if (t === 'spo2') {
+                      setValPrimary('98');
                     } else if (t === 'temp') {
                       setValPrimary('36.6');
-                    } else if (t === 'sugar') {
-                      setValPrimary('5.5');
                     }
                   }}
                   className={`min-h-[44px] px-3 py-2 rounded-xl text-sm font-semibold border transition-colors ${
@@ -590,10 +596,12 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               </div>
             )}
 
-            {(entryType === 'temp' || entryType === 'sugar') && (
+            {(entryType === 'temp' || entryType === 'spo2') && (
               <div>
                 <label htmlFor="diary-val" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  {entryType === 'temp' ? 'Температура (°C)' : 'Сахар крови (ммоль/л)'}
+                  {entryType === 'temp'
+                    ? 'Температура (°C)'
+                    : 'Кислород в крови SpO₂ (%) — норма 95–100%'}
                 </label>
                 <input
                   id="diary-val"
@@ -760,8 +768,14 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                           {entry.type === 'temp' && (
                             <span className="font-mono-num">{entry.value_primary} °C</span>
                           )}
-                          {entry.type === 'sugar' && (
-                            <span className="font-mono-num">{entry.value_primary} ммоль/л</span>
+                          {entry.type === 'spo2' && (
+                            <span
+                              className={`font-mono-num ${
+                                entry.value_primary < 92 ? 'text-[var(--danger-text)]' : ''
+                              }`}
+                            >
+                              SpO₂ {entry.value_primary}%
+                            </span>
                           )}
                           {entry.type === 'symptom' && <span>Самочувствие</span>}
                         </p>

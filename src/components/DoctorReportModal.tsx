@@ -267,8 +267,8 @@ export const DoctorReportModal: React.FC<DoctorReportModalProps> = ({
                             ? `АД ${row.value_primary}/${row.value_secondary}${row.pulse ? `, пульс ${row.pulse}` : ''}`
                             : row.type === 'temp'
                               ? `Темп. ${row.value_primary} °C`
-                              : row.type === 'sugar'
-                                ? `Сахар ${row.value_primary} ммоль/л`
+                              : row.type === 'spo2'
+                                ? `SpO₂ ${row.value_primary}%`
                                 : 'Симптом'}
                         </td>
                         <td className="p-2.5 border border-[#E6E1D8]">{row.note}</td>

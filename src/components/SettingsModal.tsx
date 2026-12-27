@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
-  CheckCircle2,
+  Database,
   Download,
   HeartHandshake,
   Loader2,
@@ -10,28 +10,30 @@ import {
   PhoneCall,
   Send,
   Share2,
+  ShieldAlert,
   Sun,
   Trash2,
   Upload,
   UserPlus,
   Users,
   Volume2,
-  Wifi,
   X,
 } from 'lucide-react';
 import type {
   AppSettings,
   AptetchkaDatabase,
   FamilyMember,
+  MemberAccessLevel,
   MemberRelation,
   ThemeStyle,
   UserProfile,
   VoicePresetId,
 } from '../types/models';
-import { checkAiHealth, sendCareTelegramAlert } from '../services/aiClient';
+import { sendCareTelegramAlert } from '../services/aiClient';
 import { exportDatabaseJson, parseImportedDatabaseJson } from '../data/localDb';
-import { RELATION_LABELS } from './FamilySwitcher';
+import { ACCESS_LEVEL_LABELS, cleanTelHref, RELATION_LABELS } from './FamilySwitcher';
 import { speakRussian, VOICE_PRESETS } from '../utils/voiceUtils';
+import { clearTtsCache, getTtsCacheCount } from '../utils/ttsCache';
 
 interface SettingsModalProps {
   db: AptetchkaDatabase;
@@ -40,6 +42,7 @@ interface SettingsModalProps {
   onUpdateSettings: (settings: AppSettings) => void;
   onSelectMember: (memberId: string) => void;
   onAddMember: (member: Omit<FamilyMember, 'id' | 'created_at'>) => void;
+  onUpdateMember: (memberId: string, patch: Partial<FamilyMember>) => void;
   onDeleteMember: (memberId: string) => void;
   onImportDatabase: (nextDb: AptetchkaDatabase) => void;
   onClose: () => void;
@@ -132,6 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSettings,
   onSelectMember,
   onAddMember,
+  onUpdateMember,
   onDeleteMember,
   onImportDatabase,
   onClose,
@@ -152,16 +156,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newRelation, setNewRelation] = useState<MemberRelation>('mother');
   const [newYear, setNewYear] = useState('1960');
+  const [newPhone, setNewPhone] = useState('');
+  const [newMyAccess, setNewMyAccess] = useState<MemberAccessLevel>('schedule');
   const [newChronic, setNewChronic] = useState('');
   const [newAllergy, setNewAllergy] = useState('');
   const [newColor, setNewColor] = useState(AVATAR_COLORS[1]);
 
-  const [aiStatus, setAiStatus] = useState<string | null>(null);
-  const [checkingAi, setCheckingAi] = useState(false);
   const [telegramStatus, setTelegramStatus] = useState<string | null>(null);
   const [sendingTg, setSendingTg] = useState(false);
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [testingVoiceId, setTestingVoiceId] = useState<VoicePresetId | null>(null);
+  const [voiceTestState, setVoiceTestState] = useState<{
+    id: VoicePresetId;
+    phase: 'loading' | 'playing';
+  } | null>(null);
+  const [ttsCacheCount, setTtsCacheCount] = useState<number>(0);
+
+  useEffect(() => {
+    getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
+  }, []);
 
   const applySettingLive = (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
@@ -182,37 +194,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       name: newName.trim(),
       relation: newRelation,
       birth_year: newYear ? Number(newYear) : null,
+      phone: newPhone.trim() || undefined,
+      my_access_granted_to_them: newMyAccess,
+      their_access_granted_to_me: 'none',
       chronic_conditions: newChronic.trim(),
       allergies: newAllergy.trim(),
       avatar_color: newColor,
     });
     setNewName('');
+    setNewPhone('');
     setNewChronic('');
     setNewAllergy('');
     setShowAddMember(false);
   };
 
-  const handleCheckConnection = async () => {
-    setCheckingAi(true);
-    setAiStatus(null);
-    const res = await checkAiHealth(settings.api_base_url);
-    setCheckingAi(false);
-    if (res.available) {
-      setAiStatus('Соединение с ИИ-сервером активно. Облачное распознавание, чат и 5 естественных голосов доступны.');
-    } else if (res.isApkWithoutServer) {
-      setAiStatus(
-        'В автономном APK сервер не указан — включён встроенный офлайн-советчик и голоса устройства. При желании укажите адрес своего сервера ниже.',
-      );
-    } else {
-      setAiStatus(
-        'Серверный ИИ сейчас недоступен — приложение автоматически использует встроенный офлайн-советчик.',
-      );
-    }
-  };
-
   const handleTestVoice = (presetId?: VoicePresetId) => {
     const chosen = presetId || settings.voice_preset || 'kore_warm';
-    setTestingVoiceId(chosen);
+    setVoiceTestState({ id: chosen, phase: 'loading' });
     speakRussian(
       'Добрый день! В девять часов утра нужно принять одну белую круглую таблетку Амлодипина после завтрака.',
       {
@@ -220,13 +218,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         voicePreset: chosen,
         speechRate: settings.speech_rate || 0.95,
         apiBaseUrl: settings.api_base_url,
-        demoMode: settings.demo_mode,
+        onStart: () => {
+          setVoiceTestState({ id: chosen, phase: 'playing' });
+          getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
+        },
+        onEnd: () => {
+          setVoiceTestState((cur) => (cur?.id === chosen ? null : cur));
+          getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
+        },
       },
-    )
-      .catch(() => {})
-      .finally(() => {
-        window.setTimeout(() => setTestingVoiceId((cur) => (cur === chosen ? null : cur)), 4500);
-      });
+    ).catch(() => {
+      setVoiceTestState((cur) => (cur?.id === chosen ? null : cur));
+    });
+  };
+
+  const handleClearTtsCache = async () => {
+    await clearTtsCache();
+    setTtsCacheCount(0);
   };
 
   const handleExportJson = () => {
@@ -432,56 +440,145 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          <div className="space-y-2">
+          <p className="text-xs text-[var(--text-secondary)]">
+            Укажите телефон каждого близкого для быстрого набора и выберите, какие ваши данные он может просматривать. Чужая медкарта видна только если близкий открыл к ней доступ.
+          </p>
+
+          <div className="space-y-3">
             {db.family_members.map((m) => {
               const isCurrent = m.id === activeMember.id;
+              const isSelf = m.relation === 'self';
               return (
                 <div
                   key={m.id}
-                  className={`flex items-center justify-between gap-3 p-3 rounded-xl border ${
+                  className={`p-3.5 rounded-2xl border space-y-3 ${
                     isCurrent
                       ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
                       : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)]'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectMember(m.id);
-                      setProfile({
-                        name: m.name,
-                        birth_year: m.birth_year,
-                        chronic_conditions: m.chronic_conditions,
-                        allergies: m.allergies,
-                      });
-                    }}
-                    className="flex items-center gap-3 text-left flex-1 min-w-0"
-                  >
-                    <span
-                      className="w-9 h-9 rounded-xl text-white font-display font-bold text-xs flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: m.avatar_color }}
-                    >
-                      {m.name.slice(0, 2).toUpperCase()}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                        {m.name} {isCurrent ? '(выбран)' : ''}
-                      </p>
-                      <p className="text-xs text-[var(--text-secondary)]">
-                        {RELATION_LABELS[m.relation]}
-                        {m.birth_year ? ` · ${m.birth_year} г.р.` : ''}
-                      </p>
-                    </div>
-                  </button>
-                  {db.family_members.length > 1 && (
+                  <div className="flex items-center justify-between gap-3">
                     <button
                       type="button"
-                      onClick={() => onDeleteMember(m.id)}
-                      aria-label={`Удалить профиль ${m.name}`}
-                      className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] shrink-0"
+                      onClick={() => {
+                        onSelectMember(m.id);
+                        setProfile({
+                          name: m.name,
+                          birth_year: m.birth_year,
+                          chronic_conditions: m.chronic_conditions,
+                          allergies: m.allergies,
+                        });
+                      }}
+                      className="flex items-center gap-3 text-left flex-1 min-w-0"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <span
+                        className="w-9 h-9 rounded-xl text-white font-display font-bold text-xs flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: m.avatar_color }}
+                      >
+                        {m.name.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                          {m.name} {isCurrent ? '(выбран)' : ''}
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {RELATION_LABELS[m.relation]}
+                          {m.birth_year ? ` · ${m.birth_year} г.р.` : ''}
+                        </p>
+                      </div>
                     </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isSelf && m.phone && (
+                        <a
+                          href={cleanTelHref(m.phone)}
+                          aria-label={`Набрать номер ${m.name}`}
+                          className="min-h-[36px] px-2.5 rounded-xl bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <PhoneCall className="w-3.5 h-3.5" />
+                          <span>Позвонить</span>
+                        </a>
+                      )}
+                      {!isSelf && db.family_members.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMember(m.id)}
+                          aria-label={`Удалить профиль ${m.name}`}
+                          className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isSelf && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--border-soft)]">
+                      <div>
+                        <label
+                          htmlFor={`member-phone-${m.id}`}
+                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                        >
+                          Телефон для звонка
+                        </label>
+                        <input
+                          id={`member-phone-${m.id}`}
+                          type="tel"
+                          value={m.phone || ''}
+                          onChange={(e) => onUpdateMember(m.id, { phone: e.target.value })}
+                          placeholder="+7 (999) 000-00-00"
+                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-xs text-[var(--text-primary)]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor={`member-my-access-${m.id}`}
+                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                        >
+                          Мой доступ для них
+                        </label>
+                        <select
+                          id={`member-my-access-${m.id}`}
+                          value={m.my_access_granted_to_them || 'none'}
+                          onChange={(e) =>
+                            onUpdateMember(m.id, {
+                              my_access_granted_to_them: e.target.value as MemberAccessLevel,
+                            })
+                          }
+                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              {ACCESS_LEVEL_LABELS[lvl]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor={`member-their-access-${m.id}`}
+                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                        >
+                          Их доступ для меня
+                        </label>
+                        <select
+                          id={`member-their-access-${m.id}`}
+                          value={m.their_access_granted_to_me || 'none'}
+                          onChange={(e) =>
+                            onUpdateMember(m.id, {
+                              their_access_granted_to_me: e.target.value as MemberAccessLevel,
+                            })
+                          }
+                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((lvl) => (
+                            <option key={lvl} value={lvl}>
+                              {ACCESS_LEVEL_LABELS[lvl]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -510,11 +607,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setNewRelation(e.target.value as MemberRelation)}
                   className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                 >
-                  {(Object.keys(RELATION_LABELS) as MemberRelation[]).map((rel) => (
-                    <option key={rel} value={rel}>
-                      {RELATION_LABELS[rel]}
-                    </option>
-                  ))}
+                  {(Object.keys(RELATION_LABELS) as MemberRelation[])
+                    .filter((rel) => rel !== 'self')
+                    .map((rel) => (
+                      <option key={rel} value={rel}>
+                        {RELATION_LABELS[rel]}
+                      </option>
+                    ))}
+                </select>
+                <input
+                  type="tel"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  placeholder="Телефон (+7 999 000-00-00)"
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
+                />
+                <select
+                  value={newMyAccess}
+                  onChange={(e) => setNewMyAccess(e.target.value as MemberAccessLevel)}
+                  aria-label="Мой доступ для этого члена семьи"
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                >
+                  <option value="none">Мой доступ: Не открывать</option>
+                  <option value="schedule">Мой доступ: Только мой график</option>
+                  <option value="full_card">Мой доступ: Полная медкарта</option>
                 </select>
                 <input
                   type="number"
@@ -535,7 +651,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="text"
                 value={newChronic}
                 onChange={(e) => setNewChronic(e.target.value)}
-                placeholder="Хронические особенности (например, гипертония, диабет)"
+                placeholder="Хронические особенности (необязательно)"
                 className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
               />
               <div className="flex items-center justify-between gap-2">
@@ -709,7 +825,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-2" role="radiogroup" aria-label="Голос диктора">
                 {VOICE_PRESETS.map((voice) => {
                   const selected = (settings.voice_preset || 'kore_warm') === voice.id;
-                  const isPlaying = testingVoiceId === voice.id;
+                  const activePhase = voiceTestState?.id === voice.id ? voiceTestState.phase : null;
                   return (
                     <div
                       key={voice.id}
@@ -753,13 +869,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => handleTestVoice(voice.id)}
                         aria-label={`Прослушать голос ${voice.name}`}
                         className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
-                          isPlaying
+                          activePhase
                             ? 'bg-[var(--text-primary)] text-[var(--bg-canvas)] border-[var(--text-primary)]'
                             : 'bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--accent-text)] border-[var(--border-soft)]'
                         }`}
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
-                        <span>{isPlaying ? 'Звучит...' : 'Проба'}</span>
+                        {activePhase === 'loading' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {activePhase === 'loading'
+                            ? 'Загрузка...'
+                            : activePhase === 'playing'
+                              ? 'Звучит...'
+                              : 'Проба'}
+                        </span>
                       </button>
                     </div>
                   );
@@ -789,6 +915,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Local Offline Voice Cache */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-soft)] text-xs text-[var(--text-secondary)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                  <span>
+                    Офлайн-кэш голосов в памяти: <strong className="text-[var(--text-primary)]">{ttsCacheCount}</strong> фраз
+                  </span>
+                </span>
+                {ttsCacheCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearTtsCache}
+                    className="text-xs font-semibold text-[var(--danger-text)] hover:underline"
+                  >
+                    Очистить кэш
+                  </button>
+                )}
               </div>
             </div>
 
@@ -842,13 +987,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 5. Care Mode */}
+        {/* 5. Care Mode & Emergency Medical Service */}
         <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <HeartHandshake className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Режим заботы (связь с близким)
+              Экстренная медслужба и связь с близким
             </h3>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-[var(--danger-soft)] border border-[var(--danger-border)] space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+              <div>
+                <label htmlFor="emergency-phone" className="block text-xs font-bold text-[var(--danger-text)] mb-1">
+                  Номер скорой медицинской помощи
+                </label>
+                <input
+                  id="emergency-phone"
+                  type="tel"
+                  value={settings.care.emergency_phone || '103'}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      care: { ...settings.care, emergency_phone: e.target.value },
+                    })
+                  }
+                  placeholder="103"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger-border)] font-mono-num font-bold text-[var(--text-primary)]"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={cleanTelHref(settings.care.emergency_phone || '103')}
+                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[var(--danger)] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>Набрать {settings.care.emergency_phone || '103'}</span>
+                </a>
+                <a
+                  href="tel:112"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger-border)] text-[var(--danger-text)] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <PhoneCall className="w-4 h-4" />
+                  <span>112</span>
+                </a>
+              </div>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Нажатие подставляет номер прямо в набор телефона — вам останется лишь нажать «Позвонить».
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -927,7 +1114,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex flex-wrap gap-2.5">
             {settings.care.contact_phone && (
               <a
-                href={`tel:${settings.care.contact_phone}`}
+                href={cleanTelHref(settings.care.contact_phone)}
                 className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] text-sm font-semibold inline-flex items-center gap-2"
               >
                 <PhoneCall className="w-4 h-4" />
@@ -983,59 +1170,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {importStatus && (
             <p className={`text-sm font-medium ${importStatus.ok ? 'text-[var(--accent-text)]' : 'text-[var(--danger-text)]'}`}>
               {importStatus.text}
-            </p>
-          )}
-        </section>
-
-        {/* 7. AI Mode & Optional Hosted Server URL for APK (No Gemini API key UI) */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-          <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-            Режим работы ИИ и сервер для APK
-          </h3>
-          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
-            <div>
-              <p className="font-semibold text-sm text-[var(--text-primary)]">Офлайн / Демо-режим ИИ</p>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Использует встроенный офлайн-справочник лекарств и демо-сканеры без интернета.
-              </p>
-            </div>
-            <input
-              type="checkbox"
-              checked={settings.demo_mode}
-              onChange={(e) => setSettings({ ...settings, demo_mode: e.target.checked })}
-              className="w-5 h-5 accent-[var(--accent)]"
-            />
-          </label>
-
-          <div>
-            <label htmlFor="apk-server-url" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-              Адрес облачного сервера для Android APK (необязательно)
-            </label>
-            <input
-              id="apk-server-url"
-              type="url"
-              value={settings.api_base_url || ''}
-              onChange={(e) => setSettings({ ...settings, api_base_url: e.target.value })}
-              placeholder="https://your-aptechka-server.run.app"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={checkingAi}
-              onClick={handleCheckConnection}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2"
-            >
-              {checkingAi ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4 text-[var(--accent-text)]" />}
-              <span>Проверить соединение с ИИ</span>
-            </button>
-          </div>
-          {aiStatus && (
-            <p className="text-sm text-[var(--text-secondary)] flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
-              <span>{aiStatus}</span>
             </p>
           )}
         </section>

@@ -13,9 +13,13 @@ import {
 } from 'lucide-react';
 import type { BoxScanItem, Medication, PillFormType } from '../types/models';
 import { PillBuilder } from './PillBuilder';
-import { DEMO_MED_BOX_IMAGE, OFFLINE_BARCODE_CATALOG } from '../data/seedData';
+import {
+  DEMO_DATAMATRIX_SAMPLES,
+  DEMO_MED_BOX_IMAGE,
+} from '../data/seedData';
 import { compressPhotoDataUrl } from '../data/localDb';
 import { scanMedicineBox } from '../services/aiClient';
+import { parsePharmaBarcode } from '../utils/barcodeParser';
 import {
   measureVideoFrame,
   selectTopSharpFrames,
@@ -41,6 +45,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [mode, setMode] = useState<AddMode>('manual');
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeMessage, setBarcodeMessage] = useState<string | null>(null);
+  const [cameraScanning, setCameraScanning] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const barcodeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const barcodeStreamRef = useRef<MediaStream | null>(null);
+  const barcodeLoopRef = useRef<number | null>(null);
 
   const [photos, setPhotos] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -75,11 +84,28 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
   const speechOk = isSpeechRecognitionSupported();
 
+  const stopBarcodeCamera = () => {
+    if (barcodeLoopRef.current !== null) {
+      window.clearInterval(barcodeLoopRef.current);
+      barcodeLoopRef.current = null;
+    }
+    barcodeStreamRef.current?.getTracks().forEach((t) => t.stop());
+    barcodeStreamRef.current = null;
+    setCameraScanning(false);
+  };
+
   useEffect(() => {
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      stopBarcodeCamera();
     };
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'barcode') {
+      stopBarcodeCamera();
+    }
+  }, [mode]);
 
   const handleVoiceDictate = (field: 'name' | 'indications') => {
     if (listeningField) return;
@@ -93,7 +119,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
         }
       },
       () => setListeningField(null),
-      { apiBaseUrl, demoMode },
+      { apiBaseUrl },
     );
     if (!stop) setListeningField(null);
   };
@@ -119,17 +145,99 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const handleBarcodeLookup = (codeRaw?: string) => {
     const code = (codeRaw ?? barcodeInput).trim();
     if (!code) {
-      setBarcodeMessage('Введите цифры штрих-кода с коробки.');
+      setBarcodeMessage('Введите штрих-код, код «Честный ЗНАК» или наведите камеру.');
       return;
     }
-    const found = OFFLINE_BARCODE_CATALOG[code];
-    if (found) {
-      setBarcodeMessage(`Найдено офлайн: ${found.name} (${found.dosage}). Карточка предзаполнена.`);
-      applyScannedItem(found);
-    } else {
+    const parsed = parsePharmaBarcode(code);
+    if (parsed.matchedItem) {
+      const dmNote =
+        parsed.format === 'datamatrix_gs1' && parsed.expiryDate
+          ? ` (DataMatrix: срок годности до ${parsed.expiryDate} заполнен автоматически!)`
+          : '';
       setBarcodeMessage(
-        'Штрих-код не найден в локальном справочнике. Вы можете сфотографировать коробку или заполнить вручную.',
+        `Найдено: ${parsed.matchedItem.name} (${parsed.matchedItem.dosage})${dmNote}`,
       );
+      setBarcodeInput(parsed.ean13 || code);
+      applyScannedItem(parsed.matchedItem);
+      return;
+    }
+    if (parsed.format === 'datamatrix_gs1' && parsed.expiryDate) {
+      setExpiryDate(parsed.expiryDate);
+      setBarcodeInput(parsed.ean13 || code);
+      setBarcodeMessage(
+        `Код «Честный ЗНАК» распознан: срок годности ${parsed.expiryDate} подставлен! Укажите название препарата вручную или сделайте фото коробки.`,
+      );
+      setMode('manual');
+      return;
+    }
+    setBarcodeMessage(
+      'Код не найден в локальном справочнике. Сделайте фото коробки (вкладка «Фото коробки») — ИИ распознает препарат за пару секунд.',
+    );
+  };
+
+  const handleStartBarcodeCamera = async () => {
+    setCameraError(null);
+    setBarcodeMessage(null);
+    if (cameraScanning) {
+      stopBarcodeCamera();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Камера недоступна в этом браузере. Используйте фото коробки или введите цифры вручную.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      barcodeStreamRef.current = stream;
+      setCameraScanning(true);
+
+      // Attach stream on next tick once video element mounts
+      window.setTimeout(async () => {
+        const video = barcodeVideoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+
+        const DetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+              detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+
+        if (!DetectorCtor) {
+          setCameraError(
+            'Живое чтение DataMatrix поддерживается в Chrome / Android WebView. Вы можете нажать «Снять фото коробки» ниже — ИИ прочтёт упаковку.',
+          );
+          return;
+        }
+
+        const detector = new DetectorCtor({
+          formats: ['data_matrix', 'ean_13', 'ean_8', 'qr_code', 'code_128'],
+        });
+
+        barcodeLoopRef.current = window.setInterval(async () => {
+          if (!barcodeVideoRef.current || barcodeVideoRef.current.readyState < 2) return;
+          try {
+            const hits = await detector.detect(barcodeVideoRef.current);
+            if (hits.length > 0 && hits[0].rawValue) {
+              const value = hits[0].rawValue;
+              stopBarcodeCamera();
+              setBarcodeInput(value);
+              handleBarcodeLookup(value);
+            }
+          } catch {
+            // keep scanning
+          }
+        }, 350);
+      }, 80);
+    } catch {
+      setCameraError('Нет доступа к камере. Разрешите камеру или введите код вручную.');
+      stopBarcodeCamera();
     }
   };
 
@@ -318,26 +426,73 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           })}
         </div>
 
-        {/* Mode 1: Offline Barcode */}
+        {/* Mode 1: Camera Barcode & GS1 DataMatrix («Честный ЗНАК») */}
         {mode === 'barcode' && (
           <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
-              <h3 className="font-display font-bold text-[var(--text-primary)]">Офлайн-поиск по штрих-коду</h3>
+              <h3 className="font-display font-bold text-[var(--text-primary)]">
+                Сканер штрих-кода и «Честный ЗНАК» (DataMatrix)
+              </h3>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Введите цифры под штрих-кодом на упаковке или выберите готовый пример для проверки.
+                Наведите камеру на квадратный код «Честный ЗНАК» или обычный штрих-код на пачке — название и срок годности заполнятся автоматически.
               </p>
             </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={handleStartBarcodeCamera}
+                className={`min-h-[46px] px-4 rounded-xl font-semibold text-sm inline-flex items-center gap-2 transition-colors ${
+                  cameraScanning
+                    ? 'bg-[var(--danger)] text-white'
+                    : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)]'
+                }`}
+              >
+                <Camera className="w-4 h-4" />
+                <span>{cameraScanning ? 'Остановить камеру' : 'Сканировать камерой'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('photo')}
+                className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2"
+              >
+                <Upload className="w-4 h-4 text-[var(--accent-text)]" />
+                <span>Или сфотографировать пачку</span>
+              </button>
+            </div>
+
+            {cameraScanning && (
+              <div className="relative rounded-2xl overflow-hidden bg-black aspect-video border-2 border-[var(--accent)]">
+                <video
+                  ref={barcodeVideoRef}
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                  <div className="w-44 h-44 rounded-2xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+                </div>
+                <p className="absolute bottom-2 inset-x-0 text-center text-xs font-semibold text-white">
+                  Поместите штрих-код или DataMatrix в рамку
+                </p>
+              </div>
+            )}
+
+            {cameraError && (
+              <p className="text-xs sm:text-sm font-medium text-[var(--warn-text)]">{cameraError}</p>
+            )}
+
             <div className="flex gap-2">
               <label htmlFor="barcode-field" className="sr-only">
-                Штрих-код препарата
+                Штрих-код или строка GS1 DataMatrix
               </label>
               <input
                 id="barcode-field"
                 type="text"
                 value={barcodeInput}
                 onChange={(e) => setBarcodeInput(e.target.value)}
-                placeholder="Например: 4602565001100"
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
+                placeholder="EAN-13 или код DataMatrix (01)..."
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
               />
               <button
                 type="button"
@@ -347,23 +502,37 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 Найти
               </button>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(OFFLINE_BARCODE_CATALOG).map(([code, item]) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => {
-                    setBarcodeInput(code);
-                    handleBarcodeLookup(code);
-                  }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] hover:border-[var(--accent)] text-sm text-[var(--text-primary)]"
-                >
-                  {item.name} · <span className="font-mono-num text-[var(--text-secondary)]">{code}</span>
-                </button>
-              ))}
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                Быстрая проверка (включая коды «Честный ЗНАК» со сроком годности):
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {DEMO_DATAMATRIX_SAMPLES.map((sample) => (
+                  <button
+                    key={sample.label}
+                    type="button"
+                    onClick={() => {
+                      setBarcodeInput(sample.code);
+                      handleBarcodeLookup(sample.code);
+                    }}
+                    className="p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] hover:border-[var(--accent)] text-left transition-colors"
+                  >
+                    <span className="block text-sm font-bold text-[var(--text-primary)]">
+                      {sample.label}
+                    </span>
+                    <span className="block text-xs text-[var(--text-secondary)] mt-0.5">
+                      {sample.hint}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
+
             {barcodeMessage && (
-              <p className="text-sm font-medium text-[var(--accent-text)]">{barcodeMessage}</p>
+              <p role="status" className="text-sm font-medium text-[var(--accent-text)]">
+                {barcodeMessage}
+              </p>
             )}
           </div>
         )}

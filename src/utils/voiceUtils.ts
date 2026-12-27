@@ -7,6 +7,7 @@ import type {
 import { MEAL_LABELS } from './scheduleEngine';
 import { correctMedicalSpeech } from './speechMedicalCorrector';
 import { canReachBackend, resolveApiUrl } from '../services/aiClient';
+import { getCachedTtsClip, saveCachedTtsClip } from './ttsCache';
 
 export interface VoicePresetMeta {
   id: VoicePresetId;
@@ -107,6 +108,9 @@ export const PILL_COLOR_NAMES: Record<string, string> = {
 };
 
 let activeAudioEl: HTMLAudioElement | null = null;
+let activeAudioUrl: string | null = null;
+let activeAudioCtx: AudioContext | null = null;
+let activeAudioSource: AudioBufferSourceNode | null = null;
 
 function pickBestRussianVoice(
   voices: SpeechSynthesisVoice[],
@@ -143,8 +147,118 @@ export function stopSpeaking(): void {
     }
     activeAudioEl = null;
   }
+  if (activeAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeAudioUrl);
+    } catch {
+      // ignore
+    }
+    activeAudioUrl = null;
+  }
+  if (activeAudioSource) {
+    try {
+      activeAudioSource.stop();
+    } catch {
+      // ignore
+    }
+    activeAudioSource = null;
+  }
+  if (activeAudioCtx) {
+    activeAudioCtx.close().catch(() => {});
+    activeAudioCtx = null;
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    window.speechSynthesis.cancel();
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function playBase64Audio(
+  audioBase64: string,
+  mimeType: string,
+  speechRate: number,
+  onStart?: () => void,
+  onEnd?: () => void,
+): Promise<boolean> {
+  const bytes = base64ToUint8Array(audioBase64);
+  const rate = Math.min(1.3, Math.max(0.8, speechRate));
+
+  // Primary: Blob URL via HTMLAudioElement (more reliable than data: URLs across Chrome/Safari/WebView)
+  try {
+    const blob = new Blob([bytes.slice().buffer], { type: mimeType || 'audio/wav' });
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.preload = 'auto';
+    audio.volume = 1.0;
+    audio.playbackRate = rate;
+    activeAudioEl = audio;
+    activeAudioUrl = url;
+
+    audio.onended = () => {
+      if (activeAudioUrl === url) {
+        URL.revokeObjectURL(url);
+        activeAudioUrl = null;
+      }
+      if (activeAudioEl === audio) activeAudioEl = null;
+      onEnd?.();
+    };
+    audio.onerror = () => {
+      if (activeAudioUrl === url) {
+        URL.revokeObjectURL(url);
+        activeAudioUrl = null;
+      }
+      onEnd?.();
+    };
+
+    await audio.play();
+    onStart?.();
+    return true;
+  } catch {
+    // Fallback: Web Audio API decodeAudioData (often succeeds in strict WebViews / iframes)
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return false;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const decoded = await ctx.decodeAudioData(bytes.slice().buffer);
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+      source.playbackRate.value = rate;
+      source.connect(ctx.destination);
+      activeAudioCtx = ctx;
+      activeAudioSource = source;
+      source.onended = () => {
+        if (activeAudioSource === source) activeAudioSource = null;
+        if (activeAudioCtx === ctx) {
+          ctx.close().catch(() => {});
+          activeAudioCtx = null;
+        }
+        onEnd?.();
+      };
+      source.start(0);
+      onStart?.();
+      return true;
+    } catch {
+      onEnd?.();
+      return false;
+    }
   }
 }
 
@@ -152,23 +266,40 @@ export function speakRussianDevice(
   text: string,
   voicePreset?: VoicePresetId,
   speechRate = 1.0,
+  onStart?: () => void,
+  onEnd?: () => void,
 ): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    onEnd?.();
     return false;
   }
   try {
     const preset = getVoicePresetMeta(voicePreset);
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'ru-RU';
-    utterance.rate = Math.min(1.4, Math.max(0.65, speechRate * preset.offlineRateMultiplier));
-    utterance.pitch = preset.offlinePitch;
-    const voices = window.speechSynthesis.getVoices();
-    const best = pickBestRussianVoice(voices, preset);
-    if (best) utterance.voice = best;
-    window.speechSynthesis.speak(utterance);
+    // Small delay avoids Chromium bug where cancel() silently swallows an immediately-following speak()
+    window.setTimeout(() => {
+      try {
+        window.speechSynthesis.resume();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'ru-RU';
+        utterance.volume = 1.0;
+        utterance.rate = Math.min(1.4, Math.max(0.65, speechRate * preset.offlineRateMultiplier));
+        utterance.pitch = preset.offlinePitch;
+        const voices = window.speechSynthesis.getVoices();
+        const best = pickBestRussianVoice(voices, preset);
+        if (best) utterance.voice = best;
+        utterance.onstart = () => onStart?.();
+        utterance.onend = () => onEnd?.();
+        utterance.onerror = () => onEnd?.();
+        window.speechSynthesis.speak(utterance);
+        onStart?.();
+      } catch {
+        onEnd?.();
+      }
+    }, 50);
     return true;
   } catch {
+    onEnd?.();
     return false;
   }
 }
@@ -179,47 +310,82 @@ export interface SpeakRussianOptions {
   speechRate?: number;
   apiBaseUrl?: string;
   demoMode?: boolean;
+  onStart?: () => void;
+  onEnd?: () => void;
 }
 
 /**
- * Multi-voice Natural Russian speech readout:
- * Uses Gemini 3.8 Natural TTS (/api/ai/tts) with selected voice persona (Анна / Елена / Дмитрий / Сергей / Виктор)
- * when online & selected, with instant automatic fallback to the matching local Russian device voice offline.
+ * Multi-voice Natural Russian speech readout with local IndexedDB audio cache:
+ * 1) Checks local IndexedDB cache first -> instant natural AI voice even 100% offline.
+ * 2) When online & ai_natural selected -> synthesizes via Gemini 3.8 TTS (/api/ai/tts),
+ *    caches WAV locally in IndexedDB, and plays via Blob URL / AudioContext.
+ * 3) Seamless automatic fallback to Russian device speech synthesis if offline & uncached.
  */
 export async function speakRussian(
   text: string,
   options?: SpeakRussianOptions,
 ): Promise<boolean> {
   stopSpeaking();
-  const engine = options?.engine ?? 'device_offline';
-  const voicePreset = options?.voicePreset ?? 'kore_warm';
-  const speechRate = options?.speechRate ?? 1.0;
+  const cleanedText = text.trim();
+  if (!cleanedText) {
+    options?.onEnd?.();
+    return false;
+  }
 
-  if (engine === 'ai_natural' && !options?.demoMode && canReachBackend(options?.apiBaseUrl)) {
+  const engine = options?.engine ?? 'ai_natural';
+  const voicePreset = options?.voicePreset ?? 'kore_warm';
+  const speechRate = options?.speechRate ?? 0.98;
+
+  if (engine === 'ai_natural') {
+    // 1. Check local IndexedDB cache first (instant, works offline!)
     try {
-      const res = await fetch(resolveApiUrl('/api/ai/tts', options?.apiBaseUrl), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voicePreset, speechRate }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.audioBase64) {
-          const audio = new Audio(
-            `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`,
-          );
-          audio.playbackRate = Math.min(1.3, Math.max(0.8, speechRate));
-          activeAudioEl = audio;
-          await audio.play();
-          return true;
-        }
+      const cached = await getCachedTtsClip(cleanedText, voicePreset, speechRate);
+      if (cached?.audioBase64) {
+        const ok = await playBase64Audio(
+          cached.audioBase64,
+          cached.mimeType,
+          speechRate,
+          options?.onStart,
+          options?.onEnd,
+        );
+        if (ok) return true;
       }
     } catch {
-      // fall through seamlessly to device offline TTS
+      // continue to live synthesis
+    }
+
+    // 2. Synthesize online via Gemini 3.8 Natural TTS and save into IndexedDB cache
+    if (canReachBackend(options?.apiBaseUrl)) {
+      try {
+        const res = await fetch(resolveApiUrl('/api/ai/tts', options?.apiBaseUrl), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: cleanedText, voicePreset, speechRate }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.audioBase64) {
+            const mimeType = data.mimeType || 'audio/wav';
+            saveCachedTtsClip(cleanedText, voicePreset, speechRate, data.audioBase64, mimeType).catch(
+              () => {},
+            );
+            const played = await playBase64Audio(
+              data.audioBase64,
+              mimeType,
+              speechRate,
+              options?.onStart,
+              options?.onEnd,
+            );
+            if (played) return true;
+          }
+        }
+      } catch {
+        // fall through seamlessly to device offline TTS
+      }
     }
   }
 
-  return speakRussianDevice(text, voicePreset, speechRate);
+  return speakRussianDevice(cleanedText, voicePreset, speechRate, options?.onStart, options?.onEnd);
 }
 
 export function buildDoseVoiceAnnouncement(params: {

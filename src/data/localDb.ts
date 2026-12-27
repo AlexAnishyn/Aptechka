@@ -33,10 +33,18 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
     allergies: raw.profile?.allergies || DEFAULT_FAMILY_MEMBER.allergies,
   };
 
-  const members =
+  const rawMembers =
     Array.isArray(raw.family_members) && raw.family_members.length > 0
       ? raw.family_members
       : [fallbackMember];
+
+  const members = rawMembers.map((m) => ({
+    ...m,
+    my_access_granted_to_them:
+      m.my_access_granted_to_them || (m.relation === 'self' ? 'full_card' : 'schedule'),
+    their_access_granted_to_me:
+      m.their_access_granted_to_me || (m.relation === 'self' ? 'full_card' : 'schedule'),
+  }));
 
   const activeId =
     raw.active_member_id && members.some((m) => m.id === raw.active_member_id)
@@ -46,8 +54,13 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
   const rawStyle = String(raw.settings?.theme_style || DEFAULT_SETTINGS.theme_style);
   const mappedStyle = LEGACY_STYLE_MAP[rawStyle] || DEFAULT_SETTINGS.theme_style;
 
+  const validDiaryTypes = new Set(['bp', 'spo2', 'temp', 'symptom']);
+  const normalizedDiary = Array.isArray(raw.health_diary)
+    ? raw.health_diary.filter((d) => validDiaryTypes.has(d.type))
+    : [];
+
   return {
-    version: 3,
+    version: 4,
     active_member_id: activeId,
     family_members: members,
     profile: raw.profile || {
@@ -59,10 +72,12 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings || {}),
+      demo_mode: false,
       theme_style: mappedStyle,
       care: {
         ...DEFAULT_SETTINGS.care,
         ...(raw.settings?.care || {}),
+        emergency_phone: raw.settings?.care?.emergency_phone || '103',
       },
     },
     medications: Array.isArray(raw.medications) ? raw.medications : [],
@@ -70,7 +85,7 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
     intake_logs: Array.isArray(raw.intake_logs) ? raw.intake_logs : [],
     prescriptions: Array.isArray(raw.prescriptions) ? raw.prescriptions : [],
     medical_conditions: Array.isArray(raw.medical_conditions) ? raw.medical_conditions : [],
-    health_diary: Array.isArray(raw.health_diary) ? raw.health_diary : [],
+    health_diary: normalizedDiary,
     chat_messages: Array.isArray(raw.chat_messages) ? raw.chat_messages : [],
   };
 }

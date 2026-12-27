@@ -1,0 +1,86 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseTodayVoiceCommand } from './voiceCommandParser';
+import type { Course, Medication, ScheduledDoseItem } from '../types/models';
+
+const sampleMed: Medication = {
+  id: 'm-aml',
+  name: 'Амлодипин',
+  inn: 'Амлодипин (Amlodipine)',
+  dosage: '5 мг',
+  form_type: 'tablet_round',
+  color_primary: '#FFFFFF',
+  has_score_line: true,
+  quantity_current: 20,
+  quantity_total: 30,
+  unit: 'табл.',
+  expiry_date: '2028-06-01',
+  indications: 'давление',
+  simple_guide: { purpose: '', with_food: '', avoid: '', see_doctor: '' },
+  created_at: '2026-01-01T00:00:00Z',
+};
+
+const sampleCourse: Course = {
+  id: 'c-aml',
+  medication_id: 'm-aml',
+  dose_amount: 1,
+  dose_text: '1 таблетка',
+  meal_relation: 'after_meal',
+  times: ['08:30'],
+  days_of_week: [1, 2, 3, 4, 5, 6, 7],
+  start_date: '2026-12-01',
+  is_critical: true,
+  is_active: true,
+};
+
+const todaySchedule: ScheduledDoseItem[] = [
+  {
+    key: 'c-aml__2026-12-26__08:30',
+    course: sampleCourse,
+    medication: sampleMed,
+    time: '08:30',
+    scheduled_at: '2026-12-26T08:30',
+    period: 'morning',
+    status: 'pending',
+  },
+];
+
+test('parseTodayVoiceCommand handles taking a whole period', () => {
+  const cmd = parseTodayVoiceCommand('Выпил утренние таблетки', todaySchedule);
+  assert.deepEqual(cmd, { kind: 'take_period', period: 'morning', label: 'утренние' });
+});
+
+test('parseTodayVoiceCommand handles taking a named medication', () => {
+  const cmd = parseTodayVoiceCommand('Принял Амлодипин', todaySchedule);
+  assert.deepEqual(cmd, {
+    kind: 'take_medication',
+    medicationName: 'Амлодипин',
+    doseKey: 'c-aml__2026-12-26__08:30',
+  });
+});
+
+test('parseTodayVoiceCommand handles logging blood pressure and SpO2', () => {
+  const bpCmd = parseTodayVoiceCommand('Давление 130 на 80, пульс 70', todaySchedule);
+  assert.equal(bpCmd.kind, 'log_vital');
+  if (bpCmd.kind === 'log_vital') {
+    assert.equal(bpCmd.vital.type, 'bp');
+    assert.equal(bpCmd.vital.value_primary, 130);
+    assert.equal(bpCmd.vital.value_secondary, 80);
+    assert.equal(bpCmd.vital.pulse, 70);
+  }
+
+  const spo2Cmd = parseTodayVoiceCommand('Кислород 98', todaySchedule);
+  assert.equal(spo2Cmd.kind, 'log_vital');
+  if (spo2Cmd.kind === 'log_vital') {
+    assert.equal(spo2Cmd.vital.type, 'spo2');
+    assert.equal(spo2Cmd.vital.value_primary, 98);
+  }
+});
+
+test('parseTodayVoiceCommand handles schedule queries and unknown phrases', () => {
+  const query = parseTodayVoiceCommand('Что пить вечером?', todaySchedule);
+  assert.deepEqual(query, { kind: 'query_schedule', period: 'evening' });
+
+  const unknown = parseTodayVoiceCommand('Привет, какая сегодня погода', todaySchedule);
+  assert.equal(unknown.kind, 'unknown');
+});

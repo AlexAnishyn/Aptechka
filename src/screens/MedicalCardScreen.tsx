@@ -8,13 +8,17 @@ import {
   FileDown,
   HeartPulse,
   Loader2,
+  Lock,
   Mic,
   MicOff,
+  PhoneCall,
   Plus,
+  ShieldAlert,
   Sparkles,
   Stethoscope,
   Trash2,
   Upload,
+  UserCheck,
 } from 'lucide-react';
 import type {
   AptetchkaDatabase,
@@ -24,8 +28,13 @@ import type {
   ExtractedDiagnosisCandidate,
   FamilyMember,
   MedicalCondition,
+  MemberAccessLevel,
 } from '../types/models';
-import { FamilySwitcher } from '../components/FamilySwitcher';
+import {
+  ACCESS_LEVEL_LABELS,
+  cleanTelHref,
+  FamilySwitcher,
+} from '../components/FamilySwitcher';
 import { DoctorReportModal } from '../components/DoctorReportModal';
 import { compressPhotoDataUrl } from '../data/localDb';
 import { extractDiagnosesFromInput } from '../services/aiClient';
@@ -94,9 +103,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
     blood_type: activeMember.blood_type || '',
     height_cm: activeMember.height_cm ? String(activeMember.height_cm) : '',
     weight_kg: activeMember.weight_kg ? String(activeMember.weight_kg) : '',
-    oms_policy: activeMember.oms_policy || '',
     allergies: activeMember.allergies || '',
-    doctor_notes: activeMember.doctor_notes || '',
   });
 
   // Sync passport draft when switching member
@@ -106,9 +113,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
       blood_type: activeMember.blood_type || '',
       height_cm: activeMember.height_cm ? String(activeMember.height_cm) : '',
       weight_kg: activeMember.weight_kg ? String(activeMember.weight_kg) : '',
-      oms_policy: activeMember.oms_policy || '',
       allergies: activeMember.allergies || '',
-      doctor_notes: activeMember.doctor_notes || '',
     });
     setEditingPassport(false);
   }, [activeMember]);
@@ -130,7 +135,6 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
   const [manualName, setManualName] = useState('');
   const [manualIcd, setManualIcd] = useState('');
   const [manualStatus, setManualStatus] = useState<ConditionStatus>('chronic');
-  const [manualDoctor, setManualDoctor] = useState('');
   const [manualNotes, setManualNotes] = useState('');
 
   const [statusFilter, setStatusFilter] = useState<'all' | ConditionStatus>('all');
@@ -186,12 +190,10 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
       blood_type: passportDraft.blood_type || undefined,
       height_cm: passportDraft.height_cm ? Number(passportDraft.height_cm) : null,
       weight_kg: passportDraft.weight_kg ? Number(passportDraft.weight_kg) : null,
-      oms_policy: passportDraft.oms_policy.trim() || undefined,
       allergies: passportDraft.allergies.trim(),
-      doctor_notes: passportDraft.doctor_notes.trim() || undefined,
     });
     setEditingPassport(false);
-    setFeedbackMsg('Паспорт здоровья обновлён.');
+    setFeedbackMsg('Данные медкарты обновлены.');
   };
 
   const handleVoiceDictate = () => {
@@ -318,24 +320,125 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
         icd_code: manualIcd.trim().toUpperCase() || undefined,
         status: manualStatus,
         diagnosed_date: toIsoDate(new Date()),
-        doctor_info: manualDoctor.trim() || undefined,
         source: 'manual',
         notes: manualNotes.trim() || undefined,
       },
     ]);
     setManualName('');
     setManualIcd('');
-    setManualDoctor('');
     setManualNotes('');
     setShowManualForm(false);
     setFeedbackMsg('Диагноз добавлен в медицинскую карту.');
   };
+
+  const canViewMedicalCard =
+    activeMember.relation === 'self' || activeMember.their_access_granted_to_me === 'full_card';
+  const selfMember = db.family_members.find((m) => m.relation === 'self') || db.family_members[0];
+  const emergencyPhone = db.settings.care.emergency_phone || '103';
+
+  if (!canViewMedicalCard) {
+    const theirAccess = activeMember.their_access_granted_to_me || 'none';
+    const myAccess = activeMember.my_access_granted_to_them || 'none';
+    return (
+      <div className="space-y-6">
+        <FamilySwitcher
+          members={db.family_members}
+          activeMemberId={activeMember.id}
+          emergencyPhone={emergencyPhone}
+          onSelectMember={onSelectMember}
+          onOpenFamilyManager={onOpenFamilyManager}
+        />
+
+        <section
+          aria-label="Доступ к медицинской карте ограничен"
+          className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-6 sm:p-8 max-w-2xl mx-auto space-y-6"
+        >
+          <div className="flex items-start gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-[var(--warn-soft)] border border-[var(--warn-border)] text-[var(--warn-text)] flex items-center justify-center shrink-0">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                Медкарта «{activeMember.name}» скрыта
+              </h1>
+              <p className="text-sm sm:text-base text-[var(--text-secondary)]">
+                {theirAccess === 'schedule'
+                  ? 'Этот член семьи открыл для вас только свой график приёма лекарств. Просмотр медицинской карты и диагнозов ограничен настройками приватности.'
+                  : 'Этот член семьи пока не открыл вам доступ к своим медицинским данным и графику приёма.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+              <UserCheck className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>Ваш доступ для {activeMember.name}</span>
+            </div>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+              Выберите, какие ваши данные может просматривать {activeMember.name}:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((level) => {
+                const selected = myAccess === level;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() =>
+                      onUpdateMember(activeMember.id, { my_access_granted_to_them: level })
+                    }
+                    className={`app-btn min-h-[44px] px-3 text-xs sm:text-sm font-semibold border transition-colors ${
+                      selected
+                        ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    {ACCESS_LEVEL_LABELS[level]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {activeMember.phone && (
+              <a
+                href={cleanTelHref(activeMember.phone)}
+                className="app-btn senior-btn min-h-[50px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-bold inline-flex items-center gap-2"
+              >
+                <PhoneCall className="w-5 h-5" />
+                <span>Позвонить: {activeMember.phone}</span>
+              </a>
+            )}
+            <a
+              href={cleanTelHref(emergencyPhone)}
+              className="app-btn min-h-[50px] px-4 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger-text)] font-bold inline-flex items-center gap-2"
+            >
+              <ShieldAlert className="w-5 h-5" />
+              <span>Скорая {emergencyPhone}</span>
+            </a>
+            {selfMember && selfMember.id !== activeMember.id && (
+              <button
+                type="button"
+                onClick={() => onSelectMember(selfMember.id)}
+                className="app-btn min-h-[50px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold"
+              >
+                Вернуться к моей медкарте
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
       <FamilySwitcher
         members={db.family_members}
         activeMemberId={activeMember.id}
+        emergencyPhone={emergencyPhone}
         onSelectMember={onSelectMember}
         onOpenFamilyManager={onOpenFamilyManager}
       />
@@ -347,7 +450,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
             Медицинская карточка · {activeMember.name}
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Хронические заболевания, диагнозы от врачей, группа крови и аллергии — всегда под рукой для врача и скорой помощи.
+            Личная карточка в приложении: болезни, аллергии и базовые параметры — всегда под рукой.
           </p>
         </div>
         <button
@@ -449,18 +552,6 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   </div>
                 </div>
                 <div>
-                  <label htmlFor="mc-oms" className="block text-xs text-[var(--text-secondary)] mb-1">
-                    Номер полиса ОМС
-                  </label>
-                  <input
-                    id="mc-oms"
-                    type="text"
-                    value={passportDraft.oms_policy}
-                    onChange={(e) => setPassportDraft({ ...passportDraft, oms_policy: e.target.value })}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
                   <label htmlFor="mc-allergy" className="block text-xs text-[var(--text-secondary)] mb-1">
                     Аллергии и непереносимость
                   </label>
@@ -472,23 +563,11 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                   />
                 </div>
-                <div>
-                  <label htmlFor="mc-doc" className="block text-xs text-[var(--text-secondary)] mb-1">
-                    Лечащий врач / поликлиника
-                  </label>
-                  <input
-                    id="mc-doc"
-                    type="text"
-                    value={passportDraft.doctor_notes}
-                    onChange={(e) => setPassportDraft({ ...passportDraft, doctor_notes: e.target.value })}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                  />
-                </div>
                 <button
                   type="submit"
                   className="app-btn w-full min-h-[44px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold text-sm"
                 >
-                  Сохранить паспорт здоровья
+                  Сохранить данные
                 </button>
               </form>
             ) : (
@@ -507,15 +586,15 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     </p>
                   </div>
                   <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
-                    <p className="text-xs text-[var(--text-secondary)]">Рост / Вес</p>
-                    <p className="font-mono-num font-bold text-sm text-[var(--text-primary)] mt-0.5">
-                      {activeMember.height_cm || '—'} см · {activeMember.weight_kg || '—'} кг
+                    <p className="text-xs text-[var(--text-secondary)]">Рост</p>
+                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
+                      {activeMember.height_cm ? `${activeMember.height_cm} см` : '—'}
                     </p>
                   </div>
                   <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
-                    <p className="text-xs text-[var(--text-secondary)]">Полис ОМС</p>
-                    <p className="font-mono-num font-semibold text-xs text-[var(--text-primary)] mt-1 truncate">
-                      {activeMember.oms_policy || 'Не указан'}
+                    <p className="text-xs text-[var(--text-secondary)]">Вес</p>
+                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
+                      {activeMember.weight_kg ? `${activeMember.weight_kg} кг` : '—'}
                     </p>
                   </div>
                 </div>
@@ -529,13 +608,6 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     {activeMember.allergies || 'Не указаны'}
                   </p>
                 </div>
-
-                {activeMember.doctor_notes && (
-                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3.5">
-                    <p className="text-xs font-semibold text-[var(--text-secondary)]">Лечащий врач</p>
-                    <p className="text-[var(--text-primary)] mt-0.5">{activeMember.doctor_notes}</p>
-                  </div>
-                )}
               </div>
             )}
           </section>
@@ -830,20 +902,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                       </select>
                     </div>
                   </div>
-                  <div>
-                    <label htmlFor="man-diag-doc" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                      Кто поставил диагноз
-                    </label>
-                    <input
-                      id="man-diag-doc"
-                      type="text"
-                      value={manualDoctor}
-                      onChange={(e) => setManualDoctor(e.target.value)}
-                      placeholder="Например: Кардиолог Смирнова Е.В."
-                      className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                    />
-                  </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <label htmlFor="man-diag-notes" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                       Заметка / рекомендации
                     </label>

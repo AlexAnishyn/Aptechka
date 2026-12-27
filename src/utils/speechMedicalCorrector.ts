@@ -204,7 +204,7 @@ export function replaceSpokenRussianNumbers(text: string): string {
 }
 
 export interface ParsedVoiceVitals {
-  type: 'bp' | 'temp' | 'sugar' | 'symptom';
+  type: 'bp' | 'temp' | 'spo2' | 'symptom';
   value_primary?: number;
   value_secondary?: number;
   pulse?: number;
@@ -229,6 +229,17 @@ export function parseVoiceVitals(rawText: string): ParsedVoiceVitals {
     };
   }
 
+  // Oxygen saturation (SpO2): e.g. "кислород 98", "сатурация 97%", "spo2 96"
+  const spo2Match = normalized.match(/(?:кислород[а-яё]*|сатурац[а-яё]*|spo2|сп[оа]2)\D{0,10}(\d{2,3})/i);
+  if (spo2Match) {
+    const val = Math.min(100, Math.max(50, Number(spo2Match[1])));
+    return {
+      type: 'spo2',
+      value_primary: val,
+      note: rawText.trim(),
+    };
+  }
+
   // Temperature: e.g. "температура 37.2" or "36,6"
   const tempMatch = normalized.match(/\b(3[5-9]|4[0-2])[.,](\d)\b/);
   if (tempMatch || /температур/i.test(normalized)) {
@@ -236,16 +247,6 @@ export function parseVoiceVitals(rawText: string): ParsedVoiceVitals {
     return {
       type: 'temp',
       value_primary: val,
-      note: rawText.trim(),
-    };
-  }
-
-  // Sugar: e.g. "сахар 5.8"
-  const sugarMatch = normalized.match(/сахар\D{0,10}(\d{1,2}(?:[.,]\d)?)/i);
-  if (sugarMatch) {
-    return {
-      type: 'sugar',
-      value_primary: Number(sugarMatch[1].replace(',', '.')),
       note: rawText.trim(),
     };
   }

@@ -241,6 +241,84 @@ export default function App() {
     recordTaken(dose, false);
   };
 
+  const handleTakePeriod = (doses: ScheduledDoseItem[]) => {
+    if (doses.length === 0) return;
+    setDb((prev) => {
+      if (!prev) return prev;
+      const nowIso = new Date().toISOString();
+      const nextLogs = [...prev.intake_logs];
+      const deductMap = new Map<string, number>();
+
+      for (const dose of doses) {
+        const existingIdx = nextLogs.findIndex(
+          (l) =>
+            l.course_id === dose.course.id &&
+            l.scheduled_at === dose.scheduled_at &&
+            (!l.member_id || l.member_id === activeMember.id),
+        );
+        if (existingIdx >= 0) {
+          if (nextLogs[existingIdx].status === 'taken') continue;
+          nextLogs[existingIdx] = {
+            ...nextLogs[existingIdx],
+            status: 'taken',
+            taken_at: nowIso,
+            snoozed_until: undefined,
+          };
+        } else {
+          nextLogs.push({
+            id: `log-period-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            member_id: activeMember.id,
+            course_id: dose.course.id,
+            medication_id: dose.medication.id,
+            scheduled_at: dose.scheduled_at,
+            taken_at: nowIso,
+            status: 'taken',
+          });
+        }
+        deductMap.set(
+          dose.medication.id,
+          (deductMap.get(dose.medication.id) || 0) + dose.course.dose_amount,
+        );
+      }
+
+      const nextMeds = prev.medications.map((m) => {
+        const deduct = deductMap.get(m.id);
+        return deduct
+          ? { ...m, quantity_current: Math.max(0, m.quantity_current - deduct) }
+          : m;
+      });
+
+      return { ...prev, intake_logs: nextLogs, medications: nextMeds };
+    });
+  };
+
+  const handleRecordPrnIntake = (medicationId: string) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      const nowIso = new Date().toISOString();
+      const prnLog = {
+        id: `log-prn-${Date.now()}`,
+        member_id: activeMember.id,
+        course_id: 'prn',
+        medication_id: medicationId,
+        scheduled_at: nowIso.slice(0, 16),
+        taken_at: nowIso,
+        status: 'taken' as const,
+        note: 'Внеплановый приём (контроль суточного лимита)',
+      };
+      const nextMeds = prev.medications.map((m) =>
+        m.id === medicationId
+          ? { ...m, quantity_current: Math.max(0, m.quantity_current - 1) }
+          : m,
+      );
+      return {
+        ...prev,
+        intake_logs: [...prev.intake_logs, prnLog],
+        medications: nextMeds,
+      };
+    });
+  };
+
   const handleSnoozeDose = (dose: ScheduledDoseItem) => {
     const target = new Date(Date.now() + 15 * 60_000);
     const hhmm = target.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -781,7 +859,11 @@ export default function App() {
             activeMember={activeMember}
             safetyAlerts={safetyAlerts}
             onTakeDose={handleTakeDoseClick}
+            onTakePeriod={handleTakePeriod}
             onSnoozeDose={handleSnoozeDose}
+            onRecordPrnIntake={handleRecordPrnIntake}
+            onAddDiaryEntry={handleAddDiaryEntry}
+            onUpdateMember={handleUpdateMember}
             onToggleSeniorMode={() =>
               setDb((prev) =>
                 prev
@@ -923,6 +1005,7 @@ export default function App() {
           onUpdateSettings={handleUpdateSettings}
           onSelectMember={handleSelectMember}
           onAddMember={handleAddMember}
+          onUpdateMember={handleUpdateMember}
           onDeleteMember={handleDeleteMember}
           onImportDatabase={(nextDb) => setDb(nextDb)}
           onClose={() => setShowSettings(false)}

@@ -2,17 +2,21 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  CalendarClock,
+  Check,
   Mic,
   MicOff,
   Minus,
   Plus,
   Search,
+  Share2,
+  ShoppingBag,
   Trash2,
   X,
 } from 'lucide-react';
 import type { AptetchkaDatabase, Medication } from '../types/models';
 import { PillAvatar } from '../components/PillAvatar';
-import { getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
+import { calculateStockForecast, getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
 type PharmacyFilter = 'all' | 'low' | 'expiring' | 'expired';
@@ -34,23 +38,80 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   const [filter, setFilter] = useState<PharmacyFilter>('all');
   const [guideMed, setGuideMed] = useState<Medication | null>(null);
   const [listening, setListening] = useState(false);
+  const [copiedList, setCopiedList] = useState(false);
 
   const todayStr = useMemo(() => toIsoDate(new Date()), []);
   const speechOk = isSpeechRecognitionSupported();
   const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
+
+  const forecastMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof calculateStockForecast>>();
+    for (const m of db.medications) {
+      map.set(m.id, calculateStockForecast(m, db.courses, todayStr));
+    }
+    return map;
+  }, [db.medications, db.courses, todayStr]);
+
+  const shoppingItems = useMemo(() => {
+    return db.medications
+      .map((m) => ({
+        med: m,
+        forecast: forecastMap.get(m.id)!,
+        exp: getExpiryInfo(m.expiry_date, todayStr, db.settings.expiry_warning_days),
+      }))
+      .filter(
+        ({ forecast, exp }) =>
+          forecast.urgency === 'empty' ||
+          forecast.urgency === 'critical' ||
+          forecast.urgency === 'soon' ||
+          exp.status === 'expired',
+      );
+  }, [db.medications, forecastMap, todayStr, db.settings.expiry_warning_days]);
+
+  const handleShareShoppingList = async () => {
+    const lines = shoppingItems.map(({ med, forecast, exp }) => {
+      const reason =
+        exp.status === 'expired'
+          ? 'просрочено — заменить'
+          : forecast.urgency === 'empty'
+            ? 'закончилось'
+            : forecast.headline.toLowerCase();
+      return `• ${med.name} ${med.dosage} (${med.inn}) — ${reason}`;
+    });
+    const text = `Список покупок в аптеку:\n${lines.join('\n')}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Список в аптеку', text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        setCopiedList(true);
+        window.setTimeout(() => setCopiedList(false), 3000);
+      }
+    } catch {
+      // cancelled
+    }
+  };
 
   const counts = useMemo(() => {
     let low = 0;
     let expiring = 0;
     let expired = 0;
     for (const m of db.medications) {
-      if (m.quantity_current <= db.settings.low_stock_threshold) low++;
+      const fc = forecastMap.get(m.id);
+      if (
+        m.quantity_current <= db.settings.low_stock_threshold ||
+        fc?.urgency === 'empty' ||
+        fc?.urgency === 'critical' ||
+        fc?.urgency === 'soon'
+      ) {
+        low++;
+      }
       const exp = getExpiryInfo(m.expiry_date, todayStr, db.settings.expiry_warning_days);
       if (exp.status === 'expired') expired++;
       else if (exp.status === 'expiring_soon') expiring++;
     }
     return { all: db.medications.length, low, expiring, expired };
-  }, [db.medications, db.settings.low_stock_threshold, db.settings.expiry_warning_days, todayStr]);
+  }, [db.medications, forecastMap, db.settings.low_stock_threshold, db.settings.expiry_warning_days, todayStr]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -175,6 +236,53 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
         </div>
       </div>
 
+      {/* Smart Shopping List Banner when items run low or expire */}
+      {shoppingItems.length > 0 && (
+        <section
+          aria-label="Список покупок в аптеку"
+          className="app-card bg-[var(--warn-soft)] border-[var(--warn-border)] p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-[var(--warn-text)]">
+              <ShoppingBag className="w-5 h-5 shrink-0" />
+              <div>
+                <h2 className="font-display font-bold text-base text-[var(--text-primary)]">
+                  Пора докупить в аптеке ({shoppingItems.length})
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Рассчитано автоматически по вашим активным курсам и срокам годности
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleShareShoppingList}
+              className="app-btn min-h-[40px] px-4 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              {copiedList ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
+              <span>{copiedList ? 'Список скопирован' : 'Отправить список в аптеку'}</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {shoppingItems.map(({ med, forecast, exp }) => (
+              <span
+                key={med.id}
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--warn-border)] text-xs font-semibold text-[var(--text-primary)]"
+              >
+                {med.name} {med.dosage} ·{' '}
+                <span className={exp.status === 'expired' || forecast.urgency === 'critical' || forecast.urgency === 'empty' ? 'text-[var(--danger-text)]' : 'text-[var(--warn-text)]'}>
+                  {exp.status === 'expired'
+                    ? 'просрочено'
+                    : forecast.daysLeft !== null
+                      ? `на ${forecast.daysLeft} дн.`
+                      : 'закончилось'}
+                </span>
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Medications Grid */}
       {filtered.length === 0 ? (
         <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-8 text-center space-y-2">
@@ -187,11 +295,16 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filtered.map((med, idx) => {
             const exp = getExpiryInfo(med.expiry_date, todayStr, db.settings.expiry_warning_days);
+            const forecast = forecastMap.get(med.id) || calculateStockForecast(med, db.courses, todayStr);
             const pct =
               med.quantity_total > 0
                 ? Math.min(100, Math.round((med.quantity_current / med.quantity_total) * 100))
                 : 0;
-            const isLow = med.quantity_current <= db.settings.low_stock_threshold;
+            const isLow =
+              med.quantity_current <= db.settings.low_stock_threshold ||
+              forecast.urgency === 'empty' ||
+              forecast.urgency === 'critical' ||
+              forecast.urgency === 'soon';
 
             return (
               <article
@@ -266,6 +379,22 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                           backgroundColor: isLow ? 'var(--warn)' : 'var(--accent)',
                         }}
                       />
+                    </div>
+
+                    {/* Smart Stock Run-Out Forecast */}
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs font-semibold flex items-center gap-2 border ${
+                        forecast.urgency === 'empty' || forecast.urgency === 'critical'
+                          ? 'bg-[var(--danger-soft)] border-[var(--danger-border)] text-[var(--danger-text)]'
+                          : forecast.urgency === 'soon'
+                            ? 'bg-[var(--warn-soft)] border-[var(--warn-border)] text-[var(--warn-text)]'
+                            : forecast.urgency === 'ok'
+                              ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                              : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{forecast.headline}</span>
                     </div>
                   </div>
 

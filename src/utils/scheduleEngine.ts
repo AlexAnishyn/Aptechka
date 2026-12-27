@@ -221,3 +221,107 @@ export function formatRussianDate(date: Date): string {
     month: 'long',
   }).format(date);
 }
+
+export interface StockForecast {
+  dailyRate: number;
+  daysLeft: number | null;
+  runOutDateStr: string | null;
+  runOutShortLabel: string | null;
+  urgency: 'empty' | 'critical' | 'soon' | 'ok' | 'unused';
+  headline: string;
+}
+
+const SHORT_RU_MONTHS = [
+  'янв.',
+  'фев.',
+  'мар.',
+  'апр.',
+  'мая',
+  'июн.',
+  'июл.',
+  'авг.',
+  'сен.',
+  'окт.',
+  'ноя.',
+  'дек.',
+];
+
+function pluralizeDaysRu(days: number): string {
+  const n = Math.abs(days) % 100;
+  const n1 = n % 10;
+  if (n > 10 && n < 20) return `${days} дней`;
+  if (n1 === 1) return `${days} день`;
+  if (n1 >= 2 && n1 <= 4) return `${days} дня`;
+  return `${days} дней`;
+}
+
+/**
+ * Calculates how many days the remaining stock will last based on all active courses using this medication.
+ */
+export function calculateStockForecast(
+  medication: Pick<Medication, 'id' | 'quantity_current' | 'unit'>,
+  courses: Course[],
+  todayStr: string,
+): StockForecast {
+  if (medication.quantity_current <= 0) {
+    return {
+      dailyRate: 0,
+      daysLeft: 0,
+      runOutDateStr: todayStr,
+      runOutShortLabel: 'сегодня',
+      urgency: 'empty',
+      headline: 'Закончилось — нужно купить',
+    };
+  }
+
+  let dailyRate = 0;
+  for (const c of courses) {
+    if (!c.is_active || c.medication_id !== medication.id) continue;
+    if (c.end_date && c.end_date < todayStr) continue;
+    const daysFactor =
+      c.days_of_week.length > 0 && c.days_of_week.length < 7
+        ? c.days_of_week.length / 7
+        : 1;
+    const dosePerTake = Math.max(0.25, c.dose_amount || 1);
+    const takesPerDay = Math.max(1, c.times.length);
+    dailyRate += dosePerTake * takesPerDay * daysFactor;
+  }
+
+  if (dailyRate <= 0) {
+    return {
+      dailyRate: 0,
+      daysLeft: null,
+      runOutDateStr: null,
+      runOutShortLabel: null,
+      urgency: 'unused',
+      headline: 'Лежит про запас (нет активного курса)',
+    };
+  }
+
+  const daysLeft = Math.floor(medication.quantity_current / dailyRate);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const runOutDt = new Date(ty, (tm || 1) - 1, (td || 1) + daysLeft);
+  const runOutDateStr = toIsoDate(runOutDt);
+  const runOutShortLabel = `${runOutDt.getDate()} ${SHORT_RU_MONTHS[runOutDt.getMonth()]}`;
+
+  let urgency: StockForecast['urgency'] = 'ok';
+  if (daysLeft <= 3) urgency = 'critical';
+  else if (daysLeft <= 7) urgency = 'soon';
+
+  const headline =
+    daysLeft === 0
+      ? 'Хватит только на сегодня — пора купить'
+      : urgency === 'critical' || urgency === 'soon'
+        ? `Хватит на ${pluralizeDaysRu(daysLeft)} (до ${runOutShortLabel}) — пора купить`
+        : `Хватит на ${pluralizeDaysRu(daysLeft)} (до ${runOutShortLabel})`;
+
+  return {
+    dailyRate,
+    daysLeft,
+    runOutDateStr,
+    runOutShortLabel,
+    urgency,
+    headline,
+  };
+}
+

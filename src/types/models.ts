@@ -18,7 +18,7 @@ export type IntakeStatus = 'pending' | 'taken' | 'skipped' | 'snoozed';
 
 export type DayPeriod = 'morning' | 'day' | 'evening' | 'night';
 
-export type DiaryEntryType = 'bp' | 'temp' | 'sugar' | 'symptom';
+export type DiaryEntryType = 'bp' | 'temp' | 'spo2' | 'symptom';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -83,6 +83,9 @@ export type MemberRelation =
   | 'relative'
   | 'ward';
 
+/** Access level between the user and a family member */
+export type MemberAccessLevel = 'none' | 'schedule' | 'full_card';
+
 export interface FamilyMember {
   id: string;
   name: string;
@@ -91,11 +94,13 @@ export interface FamilyMember {
   blood_type?: string;
   height_cm?: number | null;
   weight_kg?: number | null;
-  oms_policy?: string;
   chronic_conditions: string;
   allergies: string;
-  doctor_notes?: string;
   phone?: string;
+  /** What access I grant to this family member to view MY data */
+  my_access_granted_to_them?: MemberAccessLevel;
+  /** What access this family member granted to ME to view THEIR data */
+  their_access_granted_to_me?: MemberAccessLevel;
   avatar_color: string;
   created_at: string;
 }
@@ -200,6 +205,7 @@ export interface UserProfile {
 export interface CareSettings {
   contact_name: string;
   contact_phone: string;
+  emergency_phone?: string;
   auto_alert_enabled: boolean;
   missed_minutes_threshold: number;
   telegram_bot_token: string;

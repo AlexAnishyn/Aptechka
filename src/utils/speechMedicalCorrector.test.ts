@@ -19,7 +19,7 @@ describe('speechMedicalCorrector', () => {
     assert.equal(correctMedicalSpeech('принял амепразол до еды'), 'принял Омепразол до еды');
   });
 
-  it('converts spoken Russian numbers and parses BP, pulse, temp, and sugar', () => {
+  it('converts spoken Russian numbers and parses BP, pulse, temp, and SpO2', () => {
     assert.match(replaceSpokenRussianNumbers('сто сорок на девяносто'), /140.*90/);
 
     const bp = parseVoiceVitals('давление сто сорок на девяносто пульс семьдесят пять');
@@ -32,8 +32,12 @@ describe('speechMedicalCorrector', () => {
     assert.equal(temp.type, 'temp');
     assert.equal(temp.value_primary, 37.4);
 
-    const sugar = parseVoiceVitals('сахар 6.2 натощак');
-    assert.equal(sugar.type, 'sugar');
-    assert.equal(sugar.value_primary, 6.2);
+    const spo2 = parseVoiceVitals('кислород 98 утром');
+    assert.equal(spo2.type, 'spo2');
+    assert.equal(spo2.value_primary, 98);
+
+    const sat = parseVoiceVitals('сатурация 95');
+    assert.equal(sat.type, 'spo2');
+    assert.equal(sat.value_primary, 95);
   });
 });

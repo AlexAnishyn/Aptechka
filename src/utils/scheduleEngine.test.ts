@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildDailySchedule,
   calculateAdherencePercent,
+  calculateStockForecast,
   checkDoubleIntakeRisk,
   crossCheckPrescriptionWithPharmacy,
   getCourseDayProgress,
@@ -144,4 +145,27 @@ test('calculateAdherencePercent computes taken ratio accurately', () => {
     { id: '4', course_id: 'c1', medication_id: 'm1', scheduled_at: '2026-12-22T20:00:00Z', status: 'skipped' },
   ];
   assert.equal(calculateAdherencePercent(logs, 7, now), 75);
+});
+
+test('calculateStockForecast classifies empty, critical, soon, ok, and unused stock', () => {
+  const empty = calculateStockForecast({ id: 'm1', quantity_current: 0, unit: 'табл.' }, [sampleCourse], '2026-12-24');
+  assert.equal(empty.urgency, 'empty');
+  assert.equal(empty.daysLeft, 0);
+
+  // sampleCourse takes 2 tablets/day (08:00 & 20:00)
+  const critical = calculateStockForecast({ id: 'm1', quantity_current: 4, unit: 'табл.' }, [sampleCourse], '2026-12-24');
+  assert.equal(critical.urgency, 'critical');
+  assert.equal(critical.daysLeft, 2);
+
+  const soon = calculateStockForecast({ id: 'm1', quantity_current: 10, unit: 'табл.' }, [sampleCourse], '2026-12-24');
+  assert.equal(soon.urgency, 'soon');
+  assert.equal(soon.daysLeft, 5);
+
+  const ok = calculateStockForecast({ id: 'm1', quantity_current: 30, unit: 'табл.' }, [sampleCourse], '2026-12-24');
+  assert.equal(ok.urgency, 'ok');
+  assert.equal(ok.daysLeft, 15);
+
+  const unused = calculateStockForecast({ id: 'm-other', quantity_current: 12, unit: 'табл.' }, [sampleCourse], '2026-12-24');
+  assert.equal(unused.urgency, 'unused');
+  assert.equal(unused.daysLeft, null);
 });
