@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck2,
   ClipboardList,
+  Download,
   HeartPulse,
   MessageSquareHeart,
   Moon,
   Package,
   Settings,
   Sun,
+  X,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -35,6 +37,7 @@ import { evaluateMedicationSafety } from './utils/safetyEngine';
 import { checkDoubleIntakeRisk, toIsoDate } from './utils/scheduleEngine';
 import { filterNewDiagnosisCandidates } from './utils/diagnosisExtractor';
 import { syncNativeAlarms } from './utils/nativeBridge';
+import { checkForAppUpdate, getAppVersionInfo, type UpdateCheckResult } from './utils/appUpdate';
 import { TodayScreen } from './screens/TodayScreen';
 import { PharmacyScreen } from './screens/PharmacyScreen';
 import { RecipesScreen } from './screens/RecipesScreen';
@@ -79,6 +82,24 @@ export default function App() {
     dose: ScheduledDoseItem;
     minutesAgo: number;
   } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+
+  // Check GitHub Releases once on launch when repo is linked (auto-set in CI APK builds)
+  useEffect(() => {
+    const info = getAppVersionInfo();
+    if (!info.githubRepo) return;
+    let active = true;
+    checkForAppUpdate(info.githubRepo)
+      .then((res) => {
+        if (active && res.status === 'update_available' && res.downloadUrl) {
+          setAvailableUpdate(res);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Hydrate full snapshot (including compressed photos) from IndexedDB on mount
   useEffect(() => {
@@ -853,6 +874,38 @@ export default function App() {
 
       {/* Main Content */}
       <main id="top" className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 lg:pb-10">
+        {availableUpdate && availableUpdate.downloadUrl && (
+          <div className="mb-4 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[var(--text-primary)]">
+                Доступна новая версия Аптечки ({availableUpdate.latestVersion})
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Установится прямо поверх текущей — без удаления и с сохранением всех данных.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={availableUpdate.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-1.5"
+              >
+                <Download className="w-4 h-4" />
+                <span>Обновить сейчас</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setAvailableUpdate(null)}
+                aria-label="Скрыть уведомление об обновлении"
+                className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-secondary)] inline-flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'today' && (
           <TodayScreen
             db={db}

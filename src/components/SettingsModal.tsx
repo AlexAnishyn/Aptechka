@@ -8,6 +8,7 @@ import {
   Moon,
   Palette,
   PhoneCall,
+  RefreshCw,
   Send,
   Share2,
   ShieldAlert,
@@ -34,6 +35,12 @@ import { exportDatabaseJson, parseImportedDatabaseJson } from '../data/localDb';
 import { ACCESS_LEVEL_LABELS, cleanTelHref, RELATION_LABELS } from './FamilySwitcher';
 import { speakRussian, VOICE_PRESETS } from '../utils/voiceUtils';
 import { clearTtsCache, getTtsCacheCount } from '../utils/ttsCache';
+import {
+  checkForAppUpdate,
+  getAppVersionInfo,
+  saveGithubRepoOverride,
+  type UpdateCheckResult,
+} from '../utils/appUpdate';
 
 interface SettingsModalProps {
   db: AptetchkaDatabase;
@@ -170,10 +177,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     phase: 'loading' | 'playing';
   } | null>(null);
   const [ttsCacheCount, setTtsCacheCount] = useState<number>(0);
+  const appVersionInfo = getAppVersionInfo();
+  const [githubRepoInput, setGithubRepoInput] = useState<string>(appVersionInfo.githubRepo);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   useEffect(() => {
     getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
   }, []);
+
+  const handleCheckAppUpdate = async () => {
+    const savedRepo = saveGithubRepoOverride(githubRepoInput);
+    if (savedRepo) {
+      setGithubRepoInput(savedRepo);
+    }
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForAppUpdate(savedRepo || githubRepoInput);
+      setUpdateResult(res);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const applySettingLive = (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
@@ -1171,6 +1196,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className={`text-sm font-medium ${importStatus.ok ? 'text-[var(--accent-text)]' : 'text-[var(--danger-text)]'}`}>
               {importStatus.text}
             </p>
+          )}
+        </section>
+
+        {/* 7. Seamless Android APK Update Checker */}
+        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
+              Обновление приложения
+            </h3>
+            <span className="text-xs font-mono-num font-semibold px-2.5 py-1 rounded-lg bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-secondary)]">
+              Версия {appVersionInfo.version}
+            </span>
+          </div>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Сборки APK подписываются постоянным ключом — новые версии устанавливаются прямо поверх старой без удаления приложения и с сохранением всех данных.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={githubRepoInput}
+              onChange={(e) => setGithubRepoInput(e.target.value)}
+              placeholder="GitHub-репозиторий (например, user/aptechka)"
+              aria-label="Адрес GitHub-репозитория для проверки обновлений"
+              className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+            />
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={handleCheckAppUpdate}
+              className="min-h-[44px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)]" />
+              ) : (
+                <RefreshCw className="w-4 h-4 text-[var(--accent-text)]" />
+              )}
+              <span>Проверить обновления</span>
+            </button>
+          </div>
+          {updateResult && (
+            <div
+              className={`rounded-xl p-3 border text-sm space-y-2.5 ${
+                updateResult.status === 'update_available'
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <p className="font-medium">{updateResult.message}</p>
+              <div className="flex flex-wrap gap-2">
+                {updateResult.status === 'update_available' && updateResult.downloadUrl && (
+                  <a
+                    href={updateResult.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[42px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Скачать и обновить до {updateResult.latestVersion}</span>
+                  </a>
+                )}
+                {updateResult.releaseUrl && (
+                  <a
+                    href={updateResult.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-primary)] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <span>Открыть страницу релизов</span>
+                  </a>
+                )}
+              </div>
+            </div>
           )}
         </section>
 

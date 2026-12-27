@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -28,9 +31,19 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web bundle
+        env:
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
+          VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
-      - name: Generate Android project with Capacitor & Native Plugins
+      - name: Generate Android project with Capacitor, Persistent Signing & Auto-Versioning
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           npm install --no-save --legacy-peer-deps \
             @capacitor/core@7 \
@@ -40,8 +53,26 @@ jobs:
             @capacitor/filesystem@7 \
             @capacitor/share@7
           npx cap add android
-          node --input-type=commonjs -e '
+
+          # 1. Install consistent signing keystore so new APKs update directly over old ones without uninstalling
+          mkdir -p ~/.android
+          KEYSTORE_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-androiddebugkey}"
+          KEY_PASS="${ANDROID_KEY_PASSWORD:-android}"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/aptechka-debug.keystore
+          else
+            cp android-signing/debug.keystore android/app/aptechka-debug.keystore
+          fi
+          cp android/app/aptechka-debug.keystore ~/.android/debug.keystore
+          keytool -list -keystore android/app/aptechka-debug.keystore -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS"
+
+          # 2. Patch AndroidManifest.xml permissions + build.gradle monotonic versionCode & persistent signingConfig
+          KEYSTORE_PASS="$KEYSTORE_PASS" KEY_ALIAS="$KEY_ALIAS" KEY_PASS="$KEY_PASS" node --input-type=commonjs -e '
             const fs = require("fs");
+
+            // Patch AndroidManifest.xml
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
             const perms = [
@@ -65,6 +96,28 @@ jobs:
               }
             }
             fs.writeFileSync(manifestPath, xml, "utf8");
+
+            // Patch android/app/build.gradle for monotonic versionCode + deterministic signing
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            const runNum = Math.max(1, Number(process.env.GITHUB_RUN_NUMBER || "1"));
+            const versionCode = 100 + runNum;
+            const versionName = `1.0.${runNum}`;
+
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+            const storePass = (process.env.KEYSTORE_PASS || "android").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+            const keyAlias = (process.env.KEY_ALIAS || "androiddebugkey").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+            const keyPass = (process.env.KEY_PASS || "android").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+
+            const signingBlock = `    signingConfigs {\n        debug {\n            storeFile file("aptechka-debug.keystore")\n            storePassword "${storePass}"\n            keyAlias "${keyAlias}"\n            keyPassword "${keyPass}"\n        }\n    }\n`;
+            if (!gradle.includes("signingConfigs {")) {
+              gradle = gradle.replace("buildTypes {", `${signingBlock}    buildTypes {\n        debug {\n            signingConfig signingConfigs.debug\n        }`);
+            }
+
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+            console.log(`Configured Android build: versionCode=${versionCode}, versionName=${versionName}`);
           '
           npx cap sync android
 
@@ -85,3 +138,18 @@ jobs:
           name: aptechka-android-apk
           path: aptechka-android.apk
           retention-days: 30
+
+      - name: Publish direct APK to GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v1.0.${{ github.run_number }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" aptechka-android.apk --clobber
+          else
+            gh release create "$TAG" aptechka-android.apk \
+              --title "Аптечка $TAG" \
+              --notes "Сборка #$GITHUB_RUN_NUMBER. Подписана постоянным ключом — устанавливается напрямую поверх предыдущей версии без удаления приложения и с сохранением всех данных." \
+              --latest
+          fi
