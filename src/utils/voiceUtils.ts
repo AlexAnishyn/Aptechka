@@ -15,7 +15,7 @@ export interface VoicePresetMeta {
   name: string;
   gender: 'female' | 'male';
   tone: string;
-  geminiVoice: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+  geminiVoice: 'Kore' | 'Zephyr' | 'Aoede' | 'Puck' | 'Charon' | 'Fenrir';
   offlinePitch: number;
   offlineRateMultiplier: number;
   preferredNameHints: string[];
@@ -41,6 +41,16 @@ export const VOICE_PRESETS: VoicePresetMeta[] = [
     offlinePitch: 1.12,
     offlineRateMultiplier: 0.98,
     preferredNameHints: ['katya', 'dariya', 'elena', 'tatyana', 'milena', 'female'],
+  },
+  {
+    id: 'aoede_velvet',
+    name: 'Мария',
+    gender: 'female',
+    tone: 'Бархатный, выразительный женский голос',
+    geminiVoice: 'Aoede',
+    offlinePitch: 0.96,
+    offlineRateMultiplier: 0.95,
+    preferredNameHints: ['irina', 'svetlana', 'milena', 'alena', 'google', 'female'],
   },
   {
     id: 'puck_friendly',

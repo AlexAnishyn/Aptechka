@@ -40,6 +40,7 @@ export type VoiceEngine = 'ai_natural' | 'device_offline';
 export type VoicePresetId =
   | 'kore_warm'
   | 'zephyr_soft'
+  | 'aoede_velvet'
   | 'puck_friendly'
   | 'charon_calm'
   | 'fenrir_doctor';

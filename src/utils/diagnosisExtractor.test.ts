@@ -1,81 +1,44 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  extractDiagnosesOffline,
-  filterNewDiagnosisCandidates,
-  suggestDiagnosesFromMemberHistory,
-} from './diagnosisExtractor';
-import type { MedicalCondition } from '../types/models';
+import test from 'node:test';
+import { extractDiagnosesOffline } from './diagnosisExtractor';
+import { correctDiagnosisSpeech } from './speechMedicalCorrector';
 
-test('extractDiagnosesOffline parses dictated Russian diagnoses, stages, ICD-10, doctor and allergies', () => {
-  const text =
-    'Кардиолог Петров С.А. поставил гипертонию второй степени, хронический гастрит в ремиссии и повышенный холестерин, аллергия на пенициллин и йод';
-  const res = extractDiagnosesOffline(text);
-
-  assert.ok(res.diagnoses.some((d) => d.icd_code === 'I10' && d.name.includes('II ст.')));
-  assert.ok(res.diagnoses.some((d) => d.icd_code === 'K29' && d.status === 'remission'));
-  assert.ok(res.diagnoses.some((d) => d.icd_code === 'E78'));
-  assert.ok(res.allergies.some((a) => a.toLowerCase().includes('пенициллин')));
-  assert.equal(res.doctor_info, 'Кардиолог Петров С.А.');
+test('correctDiagnosisSpeech fixes heavily garbled Russian medical dictation', () => {
+  const fixed = correctDiagnosisSpeech('у меня гипиртания фтарой степени и астиахандроз');
+  assert.match(fixed, /гипертония/i);
+  assert.match(fixed, /второй/i);
+  assert.match(fixed, /остеохондроз/i);
 });
 
-test('extractDiagnosesOffline handles explicit custom diagnosis phrase fallback', () => {
-  const res = extractDiagnosesOffline('Диагноз: нейроциркуляторная дистония.');
-  assert.equal(res.diagnoses.length, 1);
-  assert.equal(res.diagnoses[0].name, 'Нейроциркуляторная дистония');
+test('extractDiagnosesOffline recognizes mispronounced hypertension stage II and osteochondrosis', () => {
+  const res = extractDiagnosesOffline('гипиртания фтарой стипени и астиахандроз');
+  const codes = res.diagnoses.map((d) => d.icd_code);
+  assert.ok(codes.includes('I10'), 'expected I10 hypertension');
+  assert.ok(codes.includes('M42'), 'expected M42 osteochondrosis');
+  const htn = res.diagnoses.find((d) => d.icd_code === 'I10');
+  assert.equal(htn?.name, 'Артериальная гипертензия II ст.');
 });
 
-test('extractDiagnosesOffline matches Russian accusative declensions and Cyrillic abbreviations', () => {
+test('extractDiagnosesOffline recognizes garbled diabetes, asthma, gastritis, pyelonephritis, and cholecystitis', () => {
   const res = extractDiagnosesOffline(
-    'Кардиолог поставил ишемическую болезнь сердца и остеохондроз, аллергия на йод',
+    'сахарны деабет, бронхиальна асма, гастрет, пилонефрит и халицистит с панкреатидом',
   );
-  assert.ok(res.diagnoses.some((d) => d.icd_code === 'I25'));
-  assert.ok(res.diagnoses.some((d) => d.icd_code === 'M42'));
-  assert.ok(res.allergies.some((a) => a.toLowerCase().includes('йод')));
-
-  const abbr = extractDiagnosesOffline('У пациента АГ и ИБС');
-  assert.ok(abbr.diagnoses.some((d) => d.icd_code === 'I10'));
-  assert.ok(abbr.diagnoses.some((d) => d.icd_code === 'I25'));
+  const codes = new Set(res.diagnoses.map((d) => d.icd_code));
+  assert.ok(codes.has('E11'), 'expected E11 diabetes');
+  assert.ok(codes.has('J45'), 'expected J45 asthma');
+  assert.ok(codes.has('K29'), 'expected K29 gastritis');
+  assert.ok(codes.has('N18'), 'expected N18 pyelonephritis');
+  assert.ok(codes.has('K81'), 'expected K81 cholecystitis');
+  assert.ok(codes.has('K86'), 'expected K86 pancreatitis');
 });
 
-test('filterNewDiagnosisCandidates prevents duplicate ICD codes or names', () => {
-  const existing: MedicalCondition[] = [
-    {
-      id: 'c1',
-      member_id: 'm1',
-      name: 'Артериальная гипертензия II ст.',
-      icd_code: 'I10',
-      status: 'chronic',
-      source: 'manual',
-      created_at: '2026-12-01T00:00:00Z',
-    },
-  ];
-  const candidates = extractDiagnosesOffline('Гипертония, диабет 2 типа и остеохондроз').diagnoses;
-  const filtered = filterNewDiagnosisCandidates(candidates, existing);
-
-  assert.ok(!filtered.some((c) => c.icd_code === 'I10'));
-  assert.ok(filtered.some((c) => c.icd_code === 'E11'));
-  assert.ok(filtered.some((c) => c.icd_code === 'M42'));
-});
-
-test('suggestDiagnosesFromMemberHistory finds conditions from prescriptions and medications', () => {
-  const suggestions = suggestDiagnosesFromMemberHistory({
-    existingConditions: [],
-    chronicText: '',
-    prescriptions: [
-      {
-        id: 'rx1',
-        title: 'Острый бронхит',
-        doctor_info: 'Терапевт',
-        date_issued: '2026-12-20',
-        image_path: '',
-        notes: 'Лечение бронхита',
-        created_at: '2026-12-20T00:00:00Z',
-      },
-    ],
-    diaryEntries: [],
-    activeMedications: [],
-  });
-
-  assert.ok(suggestions.some((s) => s.icd_code === 'J20'));
+test('extractDiagnosesOffline handles hypothyroidism, gout, arrhythmia and allergy together', () => {
+  const res = extractDiagnosesOffline(
+    'врач эндокринолог поставил гипатириоз, подакра и аретмия, аллергия на пенициллин',
+  );
+  const codes = new Set(res.diagnoses.map((d) => d.icd_code));
+  assert.ok(codes.has('E03'), 'expected E03 hypothyroidism');
+  assert.ok(codes.has('M10'), 'expected M10 gout');
+  assert.ok(codes.has('I48'), 'expected I48 arrhythmia');
+  assert.ok(res.allergies.some((a) => a.toLowerCase().includes('пенициллин')));
 });

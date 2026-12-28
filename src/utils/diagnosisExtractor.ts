@@ -7,12 +7,18 @@ import type {
   Medication,
   Prescription,
 } from '../types/models';
+import {
+  correctDiagnosisSpeech,
+  levenshteinDistance,
+  phoneticNormalizeRu,
+} from './speechMedicalCorrector';
 
 interface ConditionRule {
   canonicalName: string;
   icdCode: string;
   defaultStatus: ConditionStatus;
   patterns: RegExp[];
+  fuzzyRoots?: string[];
 }
 
 const RUSSIAN_CONDITION_CATALOG: ConditionRule[] = [
@@ -27,6 +33,7 @@ const RUSSIAN_CONDITION_CATALOG: ConditionRule[] = [
       /(?:^|[^а-яёa-z])аг(?:$|[^а-яёa-z])/i,
       /(?:^|[^а-яёa-z])гб(?:$|[^а-яёa-z])/i,
     ],
+    fuzzyRoots: ['гипертония', 'гипертензия'],
   },
   {
     canonicalName: 'Ишемическая болезнь сердца (ИБС)',
@@ -37,18 +44,27 @@ const RUSSIAN_CONDITION_CATALOG: ConditionRule[] = [
       /(?:^|[^а-яёa-z])ибс(?:$|[^а-яёa-z])/i,
       /стенокарди/i,
     ],
+    fuzzyRoots: ['стенокардия', 'ишемическая'],
   },
   {
     canonicalName: 'Аритмия / фибрилляция предсердий',
     icdCode: 'I48',
     defaultStatus: 'chronic',
     patterns: [/аритми/i, /фибрилляц/i, /мерцательн/i, /тахикарди/i],
+    fuzzyRoots: ['аритмия', 'тахикардия', 'фибрилляция'],
   },
   {
     canonicalName: 'Дислипидемия (повышенный холестерин / атеросклероз)',
     icdCode: 'E78',
     defaultStatus: 'chronic',
     patterns: [/холестерин/i, /дислипидеми/i, /атеросклероз/i],
+    fuzzyRoots: ['холестерин', 'дислипидемия', 'атеросклероз'],
+  },
+  {
+    canonicalName: 'Сахарный диабет 1 типа',
+    icdCode: 'E10',
+    defaultStatus: 'chronic',
+    patterns: [/диабет\s*(1|i|первого)\s*тип/i, /сд\s*1\b/i, /инсулинозависим/i],
   },
   {
     canonicalName: 'Сахарный диабет 2 типа',
@@ -58,8 +74,10 @@ const RUSSIAN_CONDITION_CATALOG: ConditionRule[] = [
       /диабет\s*(2|ii|второго)/i,
       /сд\s*2/i,
       /сахарн[а-яёa-z]*\s+диабет/i,
+      /(?:^|[^а-яёa-z])диабет(?![а-яёa-z]*\s*(1|i|первого))/i,
       /повышенн[а-яёa-z]*\s+сахар/i,
     ],
+    fuzzyRoots: ['диабет'],
   },
   {
     canonicalName: 'Хронический гастрит / ГЭРБ',
@@ -69,69 +87,162 @@ const RUSSIAN_CONDITION_CATALOG: ConditionRule[] = [
       /гастрит/i,
       /гэ?рб/i,
       /рефлюкс/i,
-      /язв[а-яёa-z]*\s+желуд/i,
+      /эзофагит/i,
       /повышенн[а-яёa-z]*\s+кислотн/i,
     ],
+    fuzzyRoots: ['гастрит', 'рефлюкс', 'эзофагит'],
+  },
+  {
+    canonicalName: 'Язвенная болезнь желудка / ДПК',
+    icdCode: 'K25',
+    defaultStatus: 'chronic',
+    patterns: [/язв[а-яёa-z]*\s+(?:желуд|двенадцатиперст|дпк)/i, /язвенн[а-яёa-z]*\s+болезн/i],
+  },
+  {
+    canonicalName: 'Хронический панкреатит',
+    icdCode: 'K86',
+    defaultStatus: 'chronic',
+    patterns: [/панкреатит/i, /поджелудочн/i],
+    fuzzyRoots: ['панкреатит'],
+  },
+  {
+    canonicalName: 'Хронический холецистит / ЖКБ',
+    icdCode: 'K81',
+    defaultStatus: 'chronic',
+    patterns: [/холецистит/i, /желчнокамен/i, /(?:^|[^а-яёa-z])жкб(?:$|[^а-яёa-z])/i, /камни\s+в\s+желчн/i],
+    fuzzyRoots: ['холецистит'],
   },
   {
     canonicalName: 'Гипотиреоз (щитовидная железа)',
     icdCode: 'E03',
     defaultStatus: 'chronic',
-    patterns: [/гипотиреоз/i, /щитовидн/i, /тиреоидит/i],
+    patterns: [/гипотиреоз/i, /тиреоидит/i, /щитовидн/i],
+    fuzzyRoots: ['гипотиреоз', 'тиреоидит'],
+  },
+  {
+    canonicalName: 'Гипертиреоз / тиреотоксикоз',
+    icdCode: 'E05',
+    defaultStatus: 'chronic',
+    patterns: [/гипертиреоз/i, /тиреотоксикоз/i],
+    fuzzyRoots: ['гипертиреоз'],
   },
   {
     canonicalName: 'Остеохондроз позвоночника',
     icdCode: 'M42',
     defaultStatus: 'chronic',
-    patterns: [/остеохондроз/i, /дорсопати/i, /грыж[а-яёa-z]*\s+позвоноч/i],
+    patterns: [/остеохондроз/i, /дорсопати/i, /грыж[а-яёa-z]*\s+позвоноч/i, /протрузи/i],
+    fuzzyRoots: ['остеохондроз', 'дорсопатия'],
   },
   {
     canonicalName: 'Остеоартроз / артрит суставов',
     icdCode: 'M19',
     defaultStatus: 'chronic',
-    patterns: [/артроз/i, /артрит/i, /подагр/i, /гонартроз/i],
+    patterns: [/артроз/i, /артрит/i, /гонартроз/i, /коксартроз/i],
+    fuzzyRoots: ['остеоартроз', 'гонартроз', 'артроз', 'артрит'],
+  },
+  {
+    canonicalName: 'Подагра',
+    icdCode: 'M10',
+    defaultStatus: 'chronic',
+    patterns: [/подагр/i, /повышенн[а-яёa-z]*\s+мочев[а-яёa-z]*\s+кислот/i],
+    fuzzyRoots: ['подагра'],
+  },
+  {
+    canonicalName: 'Остеопороз',
+    icdCode: 'M81',
+    defaultStatus: 'chronic',
+    patterns: [/остеопороз/i],
+    fuzzyRoots: ['остеопороз'],
   },
   {
     canonicalName: 'Бронхиальная астма',
     icdCode: 'J45',
     defaultStatus: 'chronic',
     patterns: [/астм/i],
+    fuzzyRoots: ['астма'],
   },
   {
-    canonicalName: 'Острый бронхит / ОРВИ',
+    canonicalName: 'ХОБЛ (хроническая обструктивная болезнь лёгких)',
+    icdCode: 'J44',
+    defaultStatus: 'chronic',
+    patterns: [/(?:^|[^а-яёa-z])хобл(?:$|[^а-яёa-z])/i, /обструктивн[а-яёa-z]*\s+болезн/i],
+  },
+  {
+    canonicalName: 'Пневмония (воспаление лёгких)',
+    icdCode: 'J18',
+    defaultStatus: 'active',
+    patterns: [/пневмони/i, /воспалени[а-яёa-z]*\s+л[её]гк/i],
+    fuzzyRoots: ['пневмония'],
+  },
+  {
+    canonicalName: 'Бронхит / синусит / ОРВИ',
     icdCode: 'J20',
     defaultStatus: 'active',
-    patterns: [/бронхит/i, /орви/i, /трахеит/i, /ларингит/i, /синусит/i, /гайморит/i],
+    patterns: [/бронхит/i, /орви/i, /трахеит/i, /ларингит/i, /синусит/i, /гайморит/i, /тонзиллит/i, /фарингит/i],
+    fuzzyRoots: ['бронхит', 'гайморит', 'синусит', 'тонзиллит'],
   },
   {
     canonicalName: 'Варикозная болезнь / венозная недостаточность',
     icdCode: 'I83',
     defaultStatus: 'chronic',
     patterns: [/варикоз/i, /венозн[а-яёa-z]*\s+недостаточн/i, /тромбофлебит/i],
+    fuzzyRoots: ['варикоз', 'тромбофлебит'],
   },
   {
     canonicalName: 'Хроническая болезнь почек / пиелонефрит',
     icdCode: 'N18',
     defaultStatus: 'chronic',
     patterns: [/пиелонефрит/i, /хбп/i, /мочекаменн/i, /нефрит/i],
+    fuzzyRoots: ['пиелонефрит', 'мочекаменная'],
+  },
+  {
+    canonicalName: 'Цистит',
+    icdCode: 'N30',
+    defaultStatus: 'active',
+    patterns: [/цистит/i],
+    fuzzyRoots: ['цистит'],
   },
   {
     canonicalName: 'Мигрень / головная боль напряжения',
     icdCode: 'G43',
     defaultStatus: 'chronic',
     patterns: [/мигрен/i, /хроническ[а-яёa-z]*\s+головн[а-яёa-z]*\s+бол/i],
+    fuzzyRoots: ['мигрень'],
+  },
+  {
+    canonicalName: 'Невралгия / радикулит',
+    icdCode: 'M54',
+    defaultStatus: 'active',
+    patterns: [/невралги/i, /радикулит/i, /ишиас/i],
+    fuzzyRoots: ['невралгия', 'радикулит'],
   },
   {
     canonicalName: 'Глаукома / катаракта',
     icdCode: 'H40',
     defaultStatus: 'chronic',
     patterns: [/глауком/i, /катаракт/i],
+    fuzzyRoots: ['глаукома', 'катаракта'],
   },
   {
     canonicalName: 'Железодефицитная анемия',
     icdCode: 'D50',
     defaultStatus: 'active',
     patterns: [/анеми/i, /низк[а-яёa-z]*\s+гемоглобин/i, /дефицит[а-яёa-z]*\s+желез/i],
+    fuzzyRoots: ['анемия'],
+  },
+  {
+    canonicalName: 'Аллергический дерматит / псориаз / экзема',
+    icdCode: 'L20',
+    defaultStatus: 'chronic',
+    patterns: [/дерматит/i, /псориаз/i, /экзем/i, /поллиноз/i],
+    fuzzyRoots: ['дерматит', 'псориаз', 'поллиноз'],
+  },
+  {
+    canonicalName: 'Нарушение сна (бессонница)',
+    icdCode: 'G47',
+    defaultStatus: 'active',
+    patterns: [/бессонниц/i, /нарушени[а-яёa-z]*\s+сна/i, /инсомни/i],
+    fuzzyRoots: ['бессонница'],
   },
 ];
 
@@ -182,41 +293,89 @@ function extractDoctorFromText(text: string): string | undefined {
   return m[2] ? `${spec} ${m[2]}` : spec;
 }
 
+function findFuzzyRootIndex(words: Array<{ raw: string; phon: string; start: number }>, roots?: string[]): number {
+  if (!roots || roots.length === 0) return -1;
+  for (const root of roots) {
+    const rootPhon = phoneticNormalizeRu(root);
+    if (rootPhon.length < 4) continue;
+    const maxDist = rootPhon.length >= 9 ? 2 : 1;
+    for (const w of words) {
+      if (w.phon.length < 4 || Math.abs(w.phon.length - rootPhon.length) > 3) continue;
+      if (w.phon[0] !== rootPhon[0] && rootPhon.length < 7) continue;
+      const dist = levenshteinDistance(w.phon, rootPhon);
+      if (dist <= maxDist) {
+        return w.start;
+      }
+    }
+  }
+  return -1;
+}
+
 /**
- * 100% offline deterministic Russian medical diagnosis & allergy extractor.
- * Works instantly on voice dictation, doctor discharge notes, prescription remarks, or diary text.
+ * 100% offline Russian medical diagnosis & allergy extractor with phonetic fuzzy normalization.
+ * Accurately decodes even mispronounced/garbled voice dictation, discharge notes, and prescription remarks.
  */
 export function extractDiagnosesOffline(rawText: string): DiagnosisExtractionResult {
-  const text = rawText.trim();
-  if (!text) {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
     return { diagnoses: [], allergies: [] };
+  }
+
+  // First normalize common speech-recognition / mispronunciation distortions
+  const text = correctDiagnosisSpeech(trimmed);
+
+  const words: Array<{ raw: string; phon: string; start: number }> = [];
+  const wordRe = /[А-Яа-яЁёA-Za-z-]+/g;
+  let wm: RegExpExecArray | null;
+  while ((wm = wordRe.exec(text)) !== null) {
+    words.push({
+      raw: wm[0],
+      phon: phoneticNormalizeRu(wm[0]),
+      start: wm.index,
+    });
   }
 
   const found: ExtractedDiagnosisCandidate[] = [];
   const seenCodes = new Set<string>();
 
   for (const rule of RUSSIAN_CONDITION_CATALOG) {
+    if (seenCodes.has(rule.icdCode)) continue;
+
+    let matchIndex = -1;
+    let matchedFuzzy = false;
+
     for (const pat of rule.patterns) {
       const m = text.match(pat);
       if (m) {
-        if (seenCodes.has(rule.icdCode)) break;
-        seenCodes.add(rule.icdCode);
-
-        // Inspect local context window around match for stage & status
-        const idx = m.index ?? 0;
-        const windowStr = text.slice(Math.max(0, idx - 24), Math.min(text.length, idx + 48));
-        const stage = rule.icdCode === 'I10' ? normalizeStageSuffix(windowStr) : '';
-        const name = stage ? `Артериальная гипертензия${stage}` : rule.canonicalName;
-
-        found.push({
-          name,
-          icd_code: rule.icdCode,
-          status: detectStatusOverride(windowStr, rule.defaultStatus),
-          notes: text.length <= 160 ? text : undefined,
-          confidence: 0.92,
-        });
+        matchIndex = m.index ?? 0;
         break;
       }
+    }
+
+    if (matchIndex < 0) {
+      const fuzzyIdx = findFuzzyRootIndex(words, rule.fuzzyRoots);
+      if (fuzzyIdx >= 0) {
+        matchIndex = fuzzyIdx;
+        matchedFuzzy = true;
+      }
+    }
+
+    if (matchIndex >= 0) {
+      // Avoid adding Type 2 diabetes if Type 1 was already explicitly matched
+      if (rule.icdCode === 'E11' && seenCodes.has('E10')) continue;
+      seenCodes.add(rule.icdCode);
+
+      const windowStr = text.slice(Math.max(0, matchIndex - 24), Math.min(text.length, matchIndex + 54));
+      const stage = rule.icdCode === 'I10' ? normalizeStageSuffix(windowStr) : '';
+      const name = stage ? `Артериальная гипертензия${stage}` : rule.canonicalName;
+
+      found.push({
+        name,
+        icd_code: rule.icdCode,
+        status: detectStatusOverride(windowStr, rule.defaultStatus),
+        notes: trimmed.length <= 160 ? trimmed : undefined,
+        confidence: matchedFuzzy ? 0.88 : 0.94,
+      });
     }
   }
 

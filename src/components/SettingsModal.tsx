@@ -8,13 +8,11 @@ import {
   HeartHandshake,
   Loader2,
   MessageCircle,
-  Moon,
   Palette,
   RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
-  Sun,
   Trash2,
   Upload,
   UserPlus,
@@ -340,7 +338,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     speakRussian(
       'Добрый день! В девять часов утра нужно принять одну белую круглую таблетку Амлодипина после завтрака.',
       {
-        engine: settings.voice_engine,
+        engine: 'ai_natural',
         voicePreset: chosen,
         speechRate: settings.speech_rate || 0.95,
         apiBaseUrl: settings.api_base_url,
@@ -516,42 +514,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        {/* 1. Appearance: Theme Mode, Large Font & 6 World Visual Design Styles */}
+        {/* 1. Appearance: Large Font & 6 World Visual Design Styles */}
         <section className="space-y-3">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <Palette className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Оформление, шрифт и ночной режим
+              Стиль оформления и шрифт
             </h3>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => applySettingLive({ theme_mode: 'light' })}
-              aria-pressed={settings.theme_mode === 'light'}
-              className={`app-btn min-h-[48px] px-4 border font-semibold text-sm flex items-center justify-center gap-2 transition-colors ${
-                settings.theme_mode === 'light'
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
-                  : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-              }`}
-            >
-              <Sun className="w-4 h-4" />
-              <span>Светлая тема</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => applySettingLive({ theme_mode: 'dark' })}
-              aria-pressed={settings.theme_mode === 'dark'}
-              className={`app-btn min-h-[48px] px-4 border font-semibold text-sm flex items-center justify-center gap-2 transition-colors ${
-                settings.theme_mode === 'dark'
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
-                  : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-              }`}
-            >
-              <Moon className="w-4 h-4" />
-              <span>Ночная (тёмная)</span>
-            </button>
           </div>
 
           <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
@@ -641,38 +610,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3.5">
               <div>
                 <p className="font-semibold text-sm text-[var(--text-primary)]">
-                  Выбор голоса озвучки (5 голосов)
+                  Выбор голоса озвучки ({VOICE_PRESETS.length} голосов)
                 </p>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Нажмите на голос, чтобы выбрать его, или кнопку «Проба» справа для прослушивания.
+                  Естественная озвучка работает онлайн и автоматически переходит в офлайн-резерв без сети. Нажмите «Проба» для прослушивания.
                 </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => applySettingLive({ voice_engine: 'ai_natural' })}
-                  aria-pressed={settings.voice_engine === 'ai_natural'}
-                  className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-semibold transition-colors ${
-                    settings.voice_engine === 'ai_natural'
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Естественный голос (онлайн + офлайн-резерв)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applySettingLive({ voice_engine: 'device_offline' })}
-                  aria-pressed={settings.voice_engine === 'device_offline'}
-                  className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-semibold transition-colors ${
-                    settings.voice_engine === 'device_offline'
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Только офлайн-голос устройства (мгновенно)
-                </button>
               </div>
 
               <div className="space-y-2" role="radiogroup" aria-label="Голос диктора">

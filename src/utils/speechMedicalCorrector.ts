@@ -40,20 +40,165 @@ const KNOWN_RUSSIAN_MEDS = [
   'Терафлю',
 ];
 
-function phoneticNormalizeRu(word: string): string {
+export function phoneticNormalizeRu(word: string): string {
   return word
     .toLowerCase()
     .replace(/ё/g, 'е')
+    .replace(/[ъь]/g, '')
     .replace(/о/g, 'а')
-    .replace(/е/g, 'и')
-    .replace(/я/g, 'и')
+    .replace(/[еяы]/g, 'и')
+    .replace(/ю/g, 'у')
     .replace(/б/g, 'п')
     .replace(/д/g, 'т')
     .replace(/з/g, 'с')
     .replace(/г/g, 'к')
     .replace(/в/g, 'ф')
+    .replace(/[жщ]/g, 'ш')
+    .replace(/(.)\1+/g, '$1')
     .replace(/[^а-яa-z0-9]/g, '');
 }
+
+const KNOWN_RUSSIAN_DIAGNOSIS_TERMS = [
+  'гипертония',
+  'гипертензия',
+  'артериальная',
+  'ишемическая',
+  'стенокардия',
+  'аритмия',
+  'тахикардия',
+  'фибрилляция',
+  'мерцательная',
+  'дислипидемия',
+  'атеросклероз',
+  'холестерин',
+  'сахарный',
+  'диабет',
+  'гастрит',
+  'рефлюкс',
+  'эзофагит',
+  'панкреатит',
+  'холецистит',
+  'гепатит',
+  'колит',
+  'гипотиреоз',
+  'гипертиреоз',
+  'тиреоидит',
+  'щитовидная',
+  'остеохондроз',
+  'дорсопатия',
+  'остеоартроз',
+  'гонартроз',
+  'артроз',
+  'артрит',
+  'подагра',
+  'остеопороз',
+  'бронхиальная',
+  'астма',
+  'бронхит',
+  'пневмония',
+  'гайморит',
+  'синусит',
+  'тонзиллит',
+  'фарингит',
+  'ларингит',
+  'трахеит',
+  'варикоз',
+  'тромбофлебит',
+  'пиелонефрит',
+  'мочекаменная',
+  'желчнокаменная',
+  'цистит',
+  'простатит',
+  'мигрень',
+  'невралгия',
+  'радикулит',
+  'глаукома',
+  'катаракта',
+  'анемия',
+  'аллергия',
+  'дерматит',
+  'псориаз',
+  'экзема',
+  'поллиноз',
+  'бессонница',
+  'депрессия',
+  'хронический',
+  'хроническая',
+  'острый',
+  'острая',
+  'ремиссия',
+  'первой',
+  'второй',
+  'третьей',
+  'степени',
+];
+
+const GARBLED_DIAGNOSIS_ALIASES: Record<string, string> = {
+  гипиртания: 'гипертония',
+  гипертания: 'гипертония',
+  гипиртония: 'гипертония',
+  гипиртензия: 'гипертензия',
+  гипертэнзия: 'гипертензия',
+  остиахандроз: 'остеохондроз',
+  астиахандроз: 'остеохондроз',
+  остиохондроз: 'остеохондроз',
+  остиохондрос: 'остеохондроз',
+  остеахандроз: 'остеохондроз',
+  остихандроз: 'остеохондроз',
+  деабет: 'диабет',
+  диабэт: 'диабет',
+  диабит: 'диабет',
+  сахарны: 'сахарный',
+  асма: 'астма',
+  астмы: 'астма',
+  бронхиальна: 'бронхиальная',
+  гастрет: 'гастрит',
+  гастрид: 'гастрит',
+  гастритс: 'гастрит',
+  пилонефрит: 'пиелонефрит',
+  пиелонефрид: 'пиелонефрит',
+  пелонефрит: 'пиелонефрит',
+  панкрятит: 'панкреатит',
+  панкреатид: 'панкреатит',
+  халицистит: 'холецистит',
+  холицистит: 'холецистит',
+  халецистит: 'холецистит',
+  стинокардия: 'стенокардия',
+  тахикордия: 'тахикардия',
+  аретмия: 'аритмия',
+  гипатириоз: 'гипотиреоз',
+  гипотириоз: 'гипотиреоз',
+  гепотиреоз: 'гипотиреоз',
+  атроз: 'артроз',
+  артрос: 'артроз',
+  артрид: 'артрит',
+  подакра: 'подагра',
+  мигрэнь: 'мигрень',
+  варикос: 'варикоз',
+  глаукама: 'глаукома',
+  катарагта: 'катаракта',
+  анимия: 'анемия',
+  бронхид: 'бронхит',
+  пнимония: 'пневмония',
+  пневмания: 'пневмония',
+  гайморид: 'гайморит',
+  сенусит: 'синусит',
+  цистид: 'цистит',
+  невралгея: 'невралгия',
+  радикулид: 'радикулит',
+  псариаз: 'псориаз',
+  алергия: 'аллергия',
+  фтарой: 'второй',
+  втарой: 'второй',
+  первай: 'первой',
+  третей: 'третьей',
+  стипени: 'степени',
+  степини: 'степени',
+  хранический: 'хронический',
+  храническая: 'хроническая',
+  биссонница: 'бессонница',
+  бесонница: 'бессонница',
+};
 
 export function levenshteinDistance(a: string, b: string): number {
   const m = a.length;
@@ -73,6 +218,59 @@ export function levenshteinDistance(a: string, b: string): number {
     }
   }
   return dp[n];
+}
+
+export function correctDiagnosisSpeech(rawText: string): string {
+  if (!rawText.trim()) return '';
+  const tokens = rawText.split(/(\s+)/);
+
+  return tokens
+    .map((tok) => {
+      const clean = tok.replace(/[.,!?;:()"«»]/g, '');
+      if (clean.length < 4) return tok;
+      const cleanLower = clean.toLowerCase();
+      const punctuation = tok.slice(clean.length);
+
+      if (GARBLED_DIAGNOSIS_ALIASES[cleanLower]) {
+        return `${GARBLED_DIAGNOSIS_ALIASES[cleanLower]}${punctuation}`;
+      }
+
+      const phonTok = phoneticNormalizeRu(clean);
+      if (phonTok.length < 4) return tok;
+
+      let bestMatch: string | null = null;
+      let bestScore = Infinity;
+
+      for (const candidate of KNOWN_RUSSIAN_DIAGNOSIS_TERMS) {
+        if (candidate === cleanLower) return tok;
+        if (Math.abs(candidate.length - cleanLower.length) > 3) continue;
+
+        const candPhon = phoneticNormalizeRu(candidate);
+        const distPhon = levenshteinDistance(phonTok, candPhon);
+        const distRaw = levenshteinDistance(cleanLower, candidate);
+
+        const maxPhonAllowed =
+          candPhon.length >= 10 ? 2 : candPhon.length >= 6 ? 1 : 1;
+        const maxRawAllowed =
+          candidate.length >= 10 ? 4 : candidate.length >= 7 ? 3 : 2;
+
+        // Require first character similarity or very tight phonetic match to prevent false positives
+        const sameStart = phonTok[0] === candPhon[0] || distPhon === 0;
+        if (
+          sameStart &&
+          distPhon <= maxPhonAllowed &&
+          distRaw <= maxRawAllowed &&
+          distPhon < bestScore
+        ) {
+          bestScore = distPhon;
+          bestMatch = candidate;
+        }
+      }
+
+      if (!bestMatch) return tok;
+      return `${bestMatch}${punctuation}`;
+    })
+    .join('');
 }
 
 export function correctMedicalSpeech(rawText: string, extraVocab: string[] = []): string {

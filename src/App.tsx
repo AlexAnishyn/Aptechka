@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Settings } from 'lucide-react';
+import { Moon, Settings, Sun } from 'lucide-react';
 import type {
   AppSettings,
   AptetchkaDatabase,
@@ -619,7 +619,7 @@ export default function App() {
     if (!med) return;
     attemptedMedImageIdsRef.current.add(medId);
     setLoadingImageMedIds((prev) => (prev.includes(medId) ? prev : [...prev, medId]));
-    resolveMedicationImage(med, db.settings.api_base_url)
+    resolveMedicationImage(med, db.settings.api_base_url, { forceRefresh: true })
       .then((resolved) => {
         setDb((prev) => {
           if (!prev) return prev;
@@ -1060,12 +1060,40 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSettings({
+                  ...db.settings,
+                  theme_mode: db.settings.theme_mode === 'dark' ? 'light' : 'dark',
+                })
+              }
+              aria-label={
+                db.settings.theme_mode === 'dark'
+                  ? 'Переключить на светлую тему'
+                  : 'Переключить на тёмную тему'
+              }
+              title={
+                db.settings.theme_mode === 'dark'
+                  ? 'Светлая тема'
+                  : 'Тёмная тема'
+              }
+              data-tone={db.settings.theme_mode === 'dark' ? 'amber' : 'violet'}
+              className="btn-glow w-[42px] h-[42px] rounded-2xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] flex items-center justify-center shrink-0 transition-all cursor-pointer"
+            >
+              {db.settings.theme_mode === 'dark' ? (
+                <Sun className="w-[18px] h-[18px] text-amber-400" />
+              ) : (
+                <Moon className="w-[18px] h-[18px] text-indigo-600" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setShowSettings(true)}
               aria-label="Открыть настройки приложения"
-              className="min-h-[42px] px-3.5 rounded-2xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              data-tone="blue"
+              className="btn-glow min-h-[42px] px-3.5 rounded-2xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
               <Settings className="w-4 h-4 text-[var(--accent-text)]" />
               <span>Настройки</span>

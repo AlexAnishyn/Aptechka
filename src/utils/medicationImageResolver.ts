@@ -50,24 +50,24 @@ function escapeXml(str: string): string {
 
 function pickDeterministicPalette(name: string, formType: PillFormType): { primary: string; accent: string; soft: string } {
   if (formType === 'herbs' || formType === 'infusion' || formType === 'food_remedy') {
-    return { primary: '#2E7D5B', accent: '#65A30D', soft: '#ECFDF5' };
+    return { primary: '#059669', accent: '#65A30D', soft: '#D1FAE5' };
   }
   if (formType === 'syrup') {
-    return { primary: '#B45309', accent: '#EA580C', soft: '#FFF7ED' };
+    return { primary: '#EA580C', accent: '#F59E0B', soft: '#FFEDD5' };
   }
   if (formType === 'spray' || formType === 'drops') {
-    return { primary: '#0369A1', accent: '#0EA5E9', soft: '#F0F9FF' };
+    return { primary: '#0284C7', accent: '#06B6D4', soft: '#E0F2FE' };
   }
   if (formType === 'ointment') {
-    return { primary: '#0F766E', accent: '#14B8A6', soft: '#F0FDFA' };
+    return { primary: '#0D9488', accent: '#10B981', soft: '#CCFBF1' };
   }
   const palettes = [
-    { primary: '#1D4ED8', accent: '#0EA5E9', soft: '#EFF6FF' },
-    { primary: '#0F766E', accent: '#10B981', soft: '#ECFDF5' },
-    { primary: '#7C3AED', accent: '#A855F7', soft: '#F5F3FF' },
-    { primary: '#C2410C', accent: '#F97316', soft: '#FFF7ED' },
-    { primary: '#BE123C', accent: '#F43F5E', soft: '#FFF1F2' },
-    { primary: '#0369A1', accent: '#06B6D4', soft: '#ECFEFF' },
+    { primary: '#2563EB', accent: '#06B6D4', soft: '#DBEAFE' },
+    { primary: '#059669', accent: '#10B981', soft: '#D1FAE5' },
+    { primary: '#7C3AED', accent: '#EC4899', soft: '#EDE9FE' },
+    { primary: '#EA580C', accent: '#F59E0B', soft: '#FFEDD5' },
+    { primary: '#E11D48', accent: '#FB7185', soft: '#FFE4E6' },
+    { primary: '#0284C7', accent: '#38BDF8', soft: '#E0F2FE' },
   ];
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
@@ -243,15 +243,19 @@ export interface ResolvedMedicationImage {
 export async function resolveMedicationImage(
   med: Pick<Medication, 'name' | 'inn' | 'dosage' | 'form_type' | 'color_primary'>,
   apiBaseUrl?: string,
+  options?: { forceRefresh?: boolean },
 ): Promise<ResolvedMedicationImage> {
-  const catalogMatch = matchCatalogMedicationPhoto(med.name, med.inn);
-  if (catalogMatch) {
-    return { photoPath: catalogMatch, source: 'catalog' };
+  const forceRefresh = Boolean(options?.forceRefresh);
+  if (!forceRefresh) {
+    const catalogMatch = matchCatalogMedicationPhoto(med.name, med.inn);
+    if (catalogMatch) {
+      return { photoPath: catalogMatch, source: 'catalog' };
+    }
   }
 
   try {
     const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), 9000);
+    const timer = globalThis.setTimeout(() => controller.abort(), 22_000);
     const res = await fetch(resolveApiUrl('/api/medications/image', apiBaseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -260,6 +264,7 @@ export async function resolveMedicationImage(
         inn: med.inn,
         dosage: med.dosage,
         formType: med.form_type,
+        forceRefresh,
       }),
       signal: controller.signal,
     });

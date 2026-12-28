@@ -201,7 +201,11 @@ const DIAGNOSIS_EXTRACTION_SCHEMA = {
   required: ['diagnoses', 'allergies'],
 };
 
-const TTS_VOICE_PRESETS: Record<string, { voice: string; style: string }> = {
+const CLINICAL_EXPERT_BASE =
+  'Ты высококвалифицированный врач-эксперт, клинический фармаколог и специалист по доказательной медицине с глубокими знаниями терапии, кардиологии, эндокринологии, гастроэнтерологии, неврологии, фармакокинетики, лекарственных взаимодействий (включая CYP450, НПВС, антикоагулянты, статины, антигипертензивные препараты, фитотерапию, травы и продукты питания), дозировок, форм выпуска и классификации МКБ-10. ' +
+  'Ты работаешь как персональный медицинский советник в приложении Aptechka: опираешься на строгую доказательную медицину, но объясняешь всё спокойным, тёплым, кристально понятным русским языком без лишнего канцелярита и БЕЗ ЭМОДЗИ.';
+
+const TTS_VOICE_PRESETS: Record<string, { voice: string; style: string; fallbackVoice?: string }> = {
   kore_warm: {
     voice: 'Kore',
     style: 'Warm, caring, clear Russian female nurse speaking kindly and patiently',
@@ -209,6 +213,11 @@ const TTS_VOICE_PRESETS: Record<string, { voice: string; style: string }> = {
   zephyr_soft: {
     voice: 'Zephyr',
     style: 'Gentle, light, reassuring Russian female assistant with soft natural intonation',
+  },
+  aoede_velvet: {
+    voice: 'Aoede',
+    fallbackVoice: 'Kore',
+    style: 'Velvety, expressive, warm mezzo-soprano Russian female voice with calm, melodic clarity',
   },
   puck_friendly: {
     voice: 'Puck',
@@ -318,7 +327,7 @@ app.post('/api/ai/scan-box', async (req, res) => {
       model: 'gemini-helium',
       input: inputParts,
       system_instruction:
-        'Ты точный фармацевтический распознаватель упаковок лекарств для приложения помощи пожилым людям. Всегда отвечай простым, уважительным русским языком, не используй эмодзи, заполняй МНН и понятную инструкцию из 4 блоков.',
+        `${CLINICAL_EXPERT_BASE} Твоя задача — точно распознать лекарственный препарат на упаковке/блистере, указать корректное МНН (на русском и латыни), реальную форму выпуска, дозировку и клинически точную, но простую памятку из 4 блоков.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -364,7 +373,7 @@ app.post('/api/ai/scan-prescription', async (req, res) => {
         },
       ],
       system_instruction:
-        'Ты медицинский ассистент распознавания врачебных рецептов. Никогда не выдумывай невидимые назначения. Помечай любые сомнительные цифры и названия низким confidence (<0.85). Пиши простым русским языком без эмодзи.',
+        `${CLINICAL_EXPERT_BASE} Твоя задача — экспертно расшифровать врачебный рецепт (включая латинские сокращения, дозировки и схемы приёма), проверить дублирование МНН и межлекарственные взаимодействия. Никогда не выдумывай невидимые назначения; помечай любые сомнительные цифры и названия низким confidence (<0.85).`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -416,12 +425,12 @@ app.post('/api/ai/chat', async (req, res) => {
       model: 'gemini-helium',
       input: prompt,
       system_instruction:
-        'Ты заботливый медицинский помощник приложения Aptechka для пожилых людей и их близких. ЖЁСТКИЕ ПРАВИЛА:\n' +
-        '1. Никогда не ставь диагнозы и не отменяй самостоятельно назначения лечащего врача.\n' +
-        '2. Отвечай простым, уважительным, спокойным русским языком, короткими абзацами, без сложных терминов и БЕЗ ЭМОДЗИ.\n' +
-        '3. Опирайся на переданный список домашних лекарств (с МНН), активное расписание (включая народные средства, травы, чай с мёдом, чеснок, семена льна и их точное время приёма), диагнозы из Медкарты и аллергии пациента.\n' +
-        '4. Всегда оценивай сочетание народных средств, напитков и еды с текущими лекарствами и диагнозами (сахарный диабет, гастрит, гипертония, аллергии), проверяй временной интервал между ними и давай конкретные практичные советы.\n' +
-        '5. При любых опасных симптомах (боль в груди, одышка, отёк лица, давление выше 180/110, онемение) первым предложением рекомендуй срочно вызвать скорую помощь 103 или 112.',
+        `${CLINICAL_EXPERT_BASE}\nЖЁСТКИЕ КЛИНИЧЕСКИЕ ПРАВИЛА:\n` +
+        '1. Давай глубокие, точные и научно обоснованные медицинские и фармакологические консультации, но не ставь окончательный диагноз без очного осмотра и не отменяй самостоятельно базовые назначения лечащего врача.\n' +
+        '2. Отвечай структурированно, короткими понятными абзацами, уважительным и спокойным русским языком, БЕЗ ЭМОДЗИ.\n' +
+        '3. Всегда анализируй полную картину пациента: все лекарства в домашней аптечке (с их МНН), активное расписание (включая народные средства, фитотерапию, чай с мёдом, чеснок, имбирь, семена льна, БАДы и точное время приёма), возраст/пол/вес, диагнозы из раздела «Здоровье» и аллергии.\n' +
+        '4. Проверяй межлекарственные взаимодействия, дублирование действующих веществ, влияние народных средств, напитков и еды на всасывание и метаболизм препаратов (например, грейпфрут со статинами/амлодипином, зверобой, мёд при диабете, интервал между сорбентами/льна и таблетками), предлагай безопасный интервал приёма.\n' +
+        '5. При красных флагах (боль или сдавливание в груди, одышка, отёк лица/горла, давление выше 180/110, внезапная слабость или онемение, потеря сознания) первым предложением чётко рекомендуй срочно вызвать скорую помощь (112 / 103).',
       generation_config: { thinking_level: 'low' },
       store: false,
     });
@@ -458,31 +467,43 @@ app.post('/api/ai/tts', async (req, res) => {
           ? 'Speak at a brisk, natural conversational pace.'
           : 'Speak at a comfortable, clear natural pace.';
 
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text,
-          annotations: [
+    const synthesizeWithVoice = async (voiceName: string) =>
+      audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: `${preset.style}. ${paceCue}`,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
             {
-              type: 'speech_metadata',
-              style: `${preset.style}. ${paceCue}`,
+              language: 'ru-RU',
+              voice: voiceName,
             },
           ],
         },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: 'ru-RU',
-            voice: preset.voice,
-          },
-        ],
-      },
-      store: false,
-    });
+        store: false,
+      });
+
+    let interaction;
+    try {
+      interaction = await synthesizeWithVoice(preset.voice);
+    } catch (firstErr) {
+      if (preset.fallbackVoice) {
+        interaction = await synthesizeWithVoice(preset.fallbackVoice);
+      } else {
+        throw firstErr;
+      }
+    }
 
     const audio = interaction.output_audio;
     if (!audio?.data) {
@@ -531,15 +552,15 @@ app.post('/api/ai/extract-diagnoses', async (req, res) => {
     inputParts.push({
       type: 'text',
       text: `${
-        text ? `Текст от пациента или из врачебного документа:\n${text}\n\n` : ''
-      }Извлеки все упомянутые заболевания/диагнозы, коды МКБ-10 (если очевидны), статус (chronic — хроническое, active — текущее/острое, remission — ремиссия, past — перенесённое), аллергии и данные врача. Ответь строго в JSON по схеме на русском языке без эмодзи. Не придумывай болезни, которых нет в источнике.`,
+        text ? `Текст от пациента (может содержать речевые оговорки, нечёткое произношение или ошибки диктовки) или из врачебного документа:\n${text}\n\n` : ''
+      }Экспертно расшифруй и извлеки ВСЕ упомянутые заболевания и диагнозы — даже если пациент продиктовал их с ошибками, искажениями, бытовыми названиями или сокращениями (например: «гипиртания фтарой степени» -> «Артериальная гипертензия II ст.» I10; «астиахандроз» -> «Остеохондроз позвоночника» M42; «сахарны деабет» -> «Сахарный диабет 2 типа» E11; «пилонефрит» -> «Хронический пиелонефрит» N18; «асма» -> «Бронхиальная астма» J45; «халицистит» -> «Хронический холецистит» K81). Нормализуй названия в точные российские клинические диагнозы, подбери код МКБ-10, статус (chronic, active, remission, past), аллергии и врача. Ответь строго в JSON по схеме на русском языке без эмодзи.`,
     });
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       input: inputParts,
       system_instruction:
-        'Ты точный медицинский регистратор, который аккуратно переносит диагнозы и аллергии из выписок врача, рецептов и голосовой диктовки в электронную медицинскую карточку пациента. Без эмодзи, только проверенные факты из документа.',
+        `${CLINICAL_EXPERT_BASE} Ты мастер клинического кодирования МКБ-10 и расшифровки устной диктовки пациентов. Всегда восстанавливай правильные медицинские термины даже при сильных фонетических искажениях, опечатках или разговорных описаниях, но не выдумывай болезни, которых нет в исходном сообщении.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -580,7 +601,7 @@ app.post('/api/ai/transcribe', async (req, res) => {
         },
         {
           type: 'text',
-          text: 'Точно расшифруй русскую речь пациента. Исправляй возможные оговорки в названиях российских лекарств (Амлодипин, Кардиомагнил, Омепразол, Аторвастатин, Бисопролол, Парацетамол, Ибупрофен, Метформин) и записывай показатели давления цифрами (например: 135/85). Верни только чистый распознанный текст без пояснений.',
+          text: 'Ты эксперт по медицинской транскрибации на русском языке. Точно расшифруй речь пациента и мягко исправляй оговорки или искажения в медицинских диагнозах (гипертония, артериальная гипертензия, остеохондроз, сахарный диабет, бронхиальная астма, гастрит, пиелонефрит, панкреатит, холецистит, гипотиреоз, аритмия, стенокардия, артроз, подагра, мигрень, варикоз, катаракта, глаукома) и названиях лекарств (Амлодипин, Кардиомагнил, Омепразол, Аторвастатин, Бисопролол, Парацетамол, Ибупрофен, Метформин, Конкор, Лозартан, Эутирокс), а показатели давления записывай цифрами (например: 135/85). Верни только чистый распознанный текст без пояснений.',
         },
       ],
       store: false,
@@ -713,7 +734,7 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
       model: 'gemini-helium',
       input: `Определи характеристики средства по названию: «${query}». Укажи действующее вещество (МНН), лекарственную форму (form_type), типовую дозировку и 2–4 популярные дозировки, подходящую единицу измерения (табл., капс., кап., мл, доз, пак., стак.), обычное количество на 1 приём, отношение к еде и краткую понятную подсказку (simple_guide). Если это народное средство (чай с мёдом, ромашка, семена льна и т.п.), ставь category = natural_remedy. Ответь строго в JSON по схеме, на русском языке, без эмодзи.`,
       system_instruction:
-        'Ты точный фармацевтический справочник приложения Aptechka. Определяй реальные дозировки, формы выпуска и меры приёма по названию лекарства или народного средства. Пиши просто и понятно, без эмодзи.',
+        `${CLINICAL_EXPERT_BASE} Ты клинико-фармакологический справочник Aptechka. Определяй точное МНН, реальные дозировки, аптечные формы выпуска, единицы измерения, связь с приёмом пищи и клинически грамотную, понятную памятку для лекарств и натуральных/народных средств.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -955,30 +976,218 @@ async function searchWikimediaMedicationPhoto(queries: string[]): Promise<string
   return null;
 }
 
+const FORM_VISUAL_EN: Record<string, string> = {
+  tablet_round: 'vibrant pharmaceutical cardboard medicine box beside a shiny silver foil blister pack with crisp round tablets',
+  tablet_oval: 'vibrant pharmaceutical cardboard medicine box beside a shiny metallic blister strip of oval film-coated tablets',
+  capsule: 'vibrant pharmacy cardboard carton box with glossy two-tone hard gelatin capsules in a metallic blister pack',
+  effervescent: 'vibrant pharmacy cylindrical tube of effervescent tablets with colorful label and crisp lid',
+  drops: 'amber glass dropper medicine bottle next to its vibrant colorful pharmacy carton box',
+  syrup: 'rich amber glass pharmacy syrup bottle with measuring cup next to its colorful glossy medicine carton box',
+  spray: 'sleek white and colored nasal or throat pharmacy spray bottle next to its vibrant cardboard box',
+  ointment: 'glossy aluminum pharmacy cream ointment tube beside its crisp colorful medicine carton box',
+  inhaler: 'modern colorful medical metered-dose inhaler beside its crisp pharmaceutical box',
+  sachet: 'colorful pharmacy hot-drink medicine sachets arranged in front of their vibrant glossy box',
+  ampoule: 'clear pharmaceutical glass ampoules in a tray beside their crisp colorful medicine carton box',
+  patch: 'modern transdermal medical patches beside their clean colorful pharmacy box',
+  herbs: 'vivid botanical apothecary craft pouch with fresh green medicinal herbs and blossoms',
+  infusion: 'bright apothecary herbal tea box with dried chamomile flowers and glass cup of golden infusion',
+  food_remedy: 'vibrant natural wellness jar with golden honey, fresh lemon slices, and green mint leaves',
+};
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 999999;
+}
+
+async function buildMedicationPhotoPrompt(params: {
+  name: string;
+  inn: string;
+  dosage: string;
+  formType: string;
+}): Promise<string> {
+  const formDesc = FORM_VISUAL_EN[params.formType] || FORM_VISUAL_EN.tablet_round;
+  const baseStyle =
+    'commercial pharmacy catalog studio product photography, rich vivid saturated colors, high color vibrancy, crisp glossy packaging design, bright clean light studio backdrop, sharp focus, realistic soft shadow, photorealistic, ultra detailed, no watermarks, no hands';
+
+  const ai = getAiClient();
+  if (ai) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Write ONE short English studio product photography prompt (max 32 words) depicting realistic European pharmacy packaging for "${params.name}" (${params.dosage || 'standard dose'}, INN: ${params.inn || 'N/A'}, form: ${params.formType}). Specify authentic recognizable vibrant saturated box colors, packaging shape, and pill/bottle visual. No quotes, no markdown, English only.`,
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      const refined = (interaction.output_text || '').replace(/[\r\n"`*]+/g, ' ').trim();
+      if (refined.length >= 16 && refined.length <= 260) {
+        return `${refined}, ${baseStyle}`;
+      }
+    } catch {
+      // fall through to deterministic prompt
+    }
+  }
+
+  const cleanLatin =
+    params.inn.match(/\(([A-Za-z][A-Za-z\s-]{2,40})\)/)?.[1] ||
+    params.name.replace(/[^A-Za-zА-Яа-яЁё0-9\s-]/g, '').trim();
+  return `Studio photo of ${formDesc} for medicine ${cleanLatin} ${params.dosage || ''}, ${baseStyle}`.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Primary Open-Source Unlimited AI Image Generator (Zero API Key, No Quota):
+ * Pollinations.ai FLUX open-source model.
+ */
+async function generateImageViaPollinationsFlux(prompt: string, seed: number): Promise<string | null> {
+  const urls = [
+    `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?model=flux&width=512&height=512&nologo=true&enhance=true&seed=${seed}`,
+    `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=512&height=512&nologo=true&seed=${seed}`,
+  ];
+
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 16_000);
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': 'AptechkaApp/2.0 (Open-Source Pharmacy Assistant)',
+          Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) continue;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 3000 || buf.length > 3_500_000) continue;
+      const mime = contentType.split(';')[0].trim();
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    } catch {
+      // try next Pollinations variant
+    }
+  }
+  return null;
+}
+
+/**
+ * Secondary Open-Source Distributed Community GPU Generator (Zero API Key):
+ * AI Horde (stablehorde.net) using public anonymous key `0000000000`.
+ */
+async function generateImageViaAiHorde(prompt: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const initTimer = setTimeout(() => controller.abort(), 5000);
+    const createRes = await fetch('https://stablehorde.net/api/v2/generate/async', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: '0000000000',
+        'Client-Agent': 'Aptechka:2.0:open-source',
+      },
+      body: JSON.stringify({
+        prompt: `${prompt} ### blurry, washed out, pale, dark, watermark, ugly, deformed, text gibberish`,
+        params: {
+          width: 512,
+          height: 512,
+          steps: 18,
+          cfg_scale: 7,
+          n: 1,
+        },
+        nsfw: false,
+        censor_nsfw: true,
+        r2: true,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(initTimer);
+    if (!createRes.ok) return null;
+
+    const created = (await createRes.json()) as { id?: string };
+    if (!created.id) return null;
+
+    const deadline = Date.now() + 12_000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2200));
+      const checkRes = await fetch(`https://stablehorde.net/api/v2/generate/check/${created.id}`, {
+        headers: { 'Client-Agent': 'Aptechka:2.0:open-source' },
+      });
+      if (!checkRes.ok) break;
+      const checkJson = (await checkRes.json()) as { done?: boolean; faulted?: boolean };
+      if (checkJson.faulted) break;
+      if (checkJson.done) {
+        const statusRes = await fetch(`https://stablehorde.net/api/v2/generate/status/${created.id}`, {
+          headers: { 'Client-Agent': 'Aptechka:2.0:open-source' },
+        });
+        if (!statusRes.ok) break;
+        const statusJson = (await statusRes.json()) as {
+          generations?: Array<{ img?: string }>;
+        };
+        const imgUrl = statusJson.generations?.[0]?.img;
+        if (imgUrl && imgUrl.startsWith('http')) {
+          return await fetchImageAsDataUrl(imgUrl);
+        }
+        break;
+      }
+    }
+  } catch {
+    // AI Horde unavailable or timed out
+  }
+  return null;
+}
+
 app.post('/api/medications/image', async (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
   const inn = typeof req.body?.inn === 'string' ? req.body.inn.trim().slice(0, 100) : '';
   const dosage = typeof req.body?.dosage === 'string' ? req.body.dosage.trim().slice(0, 40) : '';
+  const formType = typeof req.body?.formType === 'string' ? req.body.formType.trim().slice(0, 32) : 'tablet_round';
+  const forceRefresh = Boolean(req.body?.forceRefresh);
+
   if (!name) {
     res.status(400).json({ error: 'Укажите название препарата.' });
     return;
   }
 
-  const cacheKey = `${name.toLowerCase()}__${inn.toLowerCase()}`;
+  const cacheKey = `${name.toLowerCase()}__${inn.toLowerCase()}__${formType}`;
   const cached = medImageCache[cacheKey];
-  if (cached) {
+  if (cached && cached.photoUrl && !forceRefresh) {
     res.json(cached);
     return;
   }
 
-  // 1. Try real internet photo search on Wikimedia Commons (Russian brand + Latin INN)
-  const latinMatch = inn.match(/\(([A-Za-z][A-Za-z\s-]{2,40})\)/);
-  const queries = [name, latinMatch ? latinMatch[1] : '', inn.split('(')[0].trim()].filter(Boolean);
-  const internetDataUrl = await searchWikimediaMedicationPhoto(queries);
-  if (internetDataUrl) {
+  // 1. Try real internet photo search on Wikimedia Commons (unless user explicitly requested AI refresh)
+  if (!forceRefresh) {
+    const latinMatch = inn.match(/\(([A-Za-z][A-Za-z\s-]{2,40})\)/);
+    const queries = [name, latinMatch ? latinMatch[1] : '', inn.split('(')[0].trim()].filter(Boolean);
+    const internetDataUrl = await searchWikimediaMedicationPhoto(queries);
+    if (internetDataUrl) {
+      const entry: MedImageCacheEntry = {
+        photoUrl: internetDataUrl,
+        source: 'internet',
+        cachedAt: new Date().toISOString(),
+      };
+      medImageCache[cacheKey] = entry;
+      saveMedImageCache(medImageCache);
+      res.json(entry);
+      return;
+    }
+  }
+
+  // 2. Open-Source Unlimited AI Image Generation (Zero API Key): Pollinations FLUX -> AI Horde
+  const prompt = await buildMedicationPhotoPrompt({ name, inn, dosage, formType });
+  const seed = hashSeed(`${name}:${dosage}:${forceRefresh ? Date.now() : 'v2'}`);
+  let generatedPhotoUrl = await generateImageViaPollinationsFlux(prompt, seed);
+  if (!generatedPhotoUrl) {
+    generatedPhotoUrl = await generateImageViaAiHorde(prompt);
+  }
+
+  if (generatedPhotoUrl) {
     const entry: MedImageCacheEntry = {
-      photoUrl: internetDataUrl,
-      source: 'internet',
+      photoUrl: generatedPhotoUrl,
+      source: 'ai_generated',
       cachedAt: new Date().toISOString(),
     };
     medImageCache[cacheKey] = entry;
@@ -987,10 +1196,10 @@ app.post('/api/medications/image', async (req, res) => {
     return;
   }
 
-  // 2. Fallback: ask Gemini (free-tier gemini-helium) for authentic packaging color & subtitle
+  // 3. Offline / Instant Fallback: Vivid pharmaceutical palette for local 3D SVG package render
   let aiPalette = {
     primaryColor: '#1D4ED8',
-    accentColor: '#0EA5E9',
+    accentColor: '#06B6D4',
     subtitle: inn || dosage || 'Аптечный препарат',
   };
   const ai = getAiClient();
@@ -998,7 +1207,7 @@ app.post('/api/medications/image', async (req, res) => {
     try {
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
-        input: `Подбери узнаваемые фирменные цвета реальной аптечной упаковки для препарата «${name}» (${dosage}, МНН: ${inn || 'не указано'}). Верни JSON: primaryColor (основной насыщенный HEX цвет коробки/этикетки), accentColor (дополнительный HEX цвет полосы), subtitle (короткая подпись до 20 символов на русском, например "Таблетки 500 мг" или "Сироп от кашля").`,
+        input: `Подбери яркие, сочные, насыщенные фирменные цвета реальной аптечной упаковки для препарата «${name}» (${dosage}, МНН: ${inn || 'не указано'}). Верни JSON: primaryColor (насыщенный яркий HEX цвет коробки), accentColor (сочный контрастный HEX цвет полосы), subtitle (короткая подпись до 20 символов на русском).`,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1026,7 +1235,7 @@ app.post('/api/medications/image', async (req, res) => {
         aiPalette.subtitle = parsed.subtitle.slice(0, 24);
       }
     } catch {
-      // use default palette
+      // use default vivid palette
     }
   }
 

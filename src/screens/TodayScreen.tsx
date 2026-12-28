@@ -410,7 +410,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                 <a
                   href={cleanTelHref(emergencyPhone)}
                   aria-label={`Вызвать экстренную службу ${emergencyPhone}${emergencyCountryLabel}`}
-                  className="app-btn w-full min-h-[44px] px-3.5 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-xs sm:text-sm font-bold text-[var(--danger-text)] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  data-tone="rose"
+                  className="btn-glow app-btn w-full min-h-[44px] px-3.5 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-xs sm:text-sm font-bold text-[var(--danger-text)] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all"
                 >
                   <ShieldAlert className="w-4 h-4 shrink-0" />
                   <span className="truncate">
@@ -423,7 +424,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                   <a
                     href={cleanTelHref(careContactPhone)}
                     aria-label={`Позвонить близкому: ${careContactName}`}
-                    className="app-btn w-full min-h-[44px] px-3.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-xs sm:text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+                    data-tone="teal"
+                    className="btn-glow app-btn w-full min-h-[44px] px-3.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-xs sm:text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-all"
                   >
                     <PhoneCall className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
                     <span className="truncate">Позвонить: {careContactName}</span>
@@ -435,7 +437,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
               <button
                 type="button"
                 onClick={onOpenQuickAdd}
-                className="senior-btn app-btn w-full min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                data-tone="emerald"
+                className="btn-glow senior-btn app-btn w-full min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold transition-all flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span>Добавить в график приёма</span>
@@ -445,7 +448,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
               <button
                 type="button"
                 onClick={onOpenAlarmSettings}
-                className="senior-btn app-btn w-full min-h-[44px] px-3.5 py-2 border border-[var(--warn-border)] bg-[var(--warn-soft)] hover:opacity-90 text-[var(--warn-text)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+                data-tone="amber"
+                className="btn-glow senior-btn app-btn w-full min-h-[44px] px-3.5 py-2 border border-[var(--warn-border)] bg-[var(--warn-soft)] hover:opacity-95 text-[var(--warn-text)] text-sm font-semibold transition-all flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <BellRing className="w-4 h-4 shrink-0" />
                 <span>Настроить будильник</span>

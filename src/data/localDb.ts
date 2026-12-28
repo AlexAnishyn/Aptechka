@@ -95,6 +95,7 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings || {}),
+      voice_engine: 'ai_natural',
       fullscreen_alarm_override: true,
       alarm_notifications_enabled: true,
       alarm_sound: raw.settings?.alarm_sound || DEFAULT_SETTINGS.alarm_sound,

@@ -333,7 +333,7 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
   if (photoPath && !imgFailed) {
     return (
       <div
-        className={`relative shrink-0 rounded-2xl overflow-hidden border border-[var(--border-soft)] bg-white ${className}`}
+        className={`med-photo-frame relative shrink-0 rounded-2xl overflow-hidden border border-[var(--border-soft)] bg-white ${className}`}
         style={{ width: size, height: size }}
       >
         <img
@@ -341,7 +341,7 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
           alt="Фото упаковки препарата"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="w-full h-full object-cover"
+          className="med-photo-vivid w-full h-full object-cover"
         />
         {!cleanPhoto && (
           <div

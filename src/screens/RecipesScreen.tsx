@@ -325,7 +325,10 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <label className="senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap">
+            <label
+              data-tone="blue"
+              className="btn-glow senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
               {scanning ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
               <span>{scanning ? 'Читаем рецепт...' : 'Сфотографировать рецепт'}</span>
               <input
@@ -341,7 +344,8 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => runPrescriptionScan(DEMO_PRESCRIPTION_IMAGE, true)}
-              className="senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              data-tone="violet"
+              className="btn-glow senior-btn app-btn min-h-[48px] px-4 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               <Camera className="w-5 h-5" />
               <span>Демо-рецепт врача</span>

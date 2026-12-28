@@ -34,6 +34,7 @@ import {
   suggestDiagnosesFromMemberHistory,
 } from '../utils/diagnosisExtractor';
 import { toIsoDate } from '../utils/scheduleEngine';
+import { correctDiagnosisSpeech } from '../utils/speechMedicalCorrector';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
 interface MedicalCardScreenProps {
@@ -197,7 +198,12 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
     setFeedbackMsg(null);
     const stop = startRussianVoiceInput(
       (transcript) => {
-        setDictationText((prev) => (prev ? `${prev}. ${transcript}` : transcript));
+        const cleaned = correctDiagnosisSpeech(transcript);
+        const nextCombined = dictationText ? `${dictationText}. ${cleaned}` : cleaned;
+        setDictationText(nextCombined);
+        if (nextCombined.trim().length >= 3) {
+          void runExtraction({ text: nextCombined, source: 'voice' });
+        }
       },
       () => setListening(false),
       {
@@ -351,7 +357,8 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
         <button
           type="button"
           onClick={() => setShowReport(true)}
-          className="app-btn senior-btn min-h-[48px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          data-tone="blue"
+          className="btn-glow app-btn senior-btn min-h-[48px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
         >
           <FileDown className="w-5 h-5" />
           <span>Моя сводка</span>
@@ -653,7 +660,8 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     type="button"
                     onClick={handleVoiceDictate}
                     aria-label="Надиктовать диагноз через микрофон"
-                    className={`app-btn senior-btn min-h-[46px] px-4 font-semibold text-sm inline-flex items-center gap-2 border transition-colors ${
+                    data-tone={listening ? 'rose' : 'violet'}
+                    className={`btn-glow app-btn senior-btn min-h-[46px] px-4 font-semibold text-sm inline-flex items-center gap-2 border transition-all ${
                       listening
                         ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
                         : 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]'
@@ -668,13 +676,17 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   type="button"
                   disabled={extracting || !dictationText.trim()}
                   onClick={() => runExtraction({ text: dictationText, source: 'voice' })}
-                  className="app-btn senior-btn min-h-[46px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-btn-text)] font-semibold text-sm inline-flex items-center gap-2"
+                  data-tone="emerald"
+                  className="btn-glow app-btn senior-btn min-h-[46px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-btn-text)] font-semibold text-sm inline-flex items-center gap-2"
                 >
                   {extracting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Stethoscope className="w-4 h-4" />}
                   <span>Распознать диагнозы</span>
                 </button>
 
-                <label className="app-btn senior-btn min-h-[46px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer">
+                <label
+                  data-tone="teal"
+                  className="btn-glow app-btn senior-btn min-h-[46px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                >
                   <Upload className="w-4 h-4 text-[var(--accent-text)]" />
                   <span>Фото выписки врача</span>
                   <input
@@ -691,7 +703,8 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   type="button"
                   disabled={extracting}
                   onClick={() => runExtraction({ source: 'document_photo', forceDemoDoc: true })}
-                  className="app-btn min-h-[46px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2"
+                  data-tone="amber"
+                  className="btn-glow app-btn min-h-[46px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm inline-flex items-center gap-2"
                 >
                   <Camera className="w-4 h-4 text-[var(--accent-text)]" />
                   <span>Демо-выписка кардиолога</span>

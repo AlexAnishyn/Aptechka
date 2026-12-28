@@ -298,15 +298,16 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] self-start sm:self-auto" role="tablist">
+        <div className="inline-flex gap-1.5 p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] self-start sm:self-auto" role="tablist">
           <button
             type="button"
             role="tab"
             aria-selected={subTab === 'chat'}
+            data-tone="violet"
             onClick={() => setSubTab('chat')}
-            className={`min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+            className={`btn-glow min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${
               subTab === 'chat'
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -316,10 +317,11 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             type="button"
             role="tab"
             aria-selected={subTab === 'diary'}
+            data-tone="teal"
             onClick={() => setSubTab('diary')}
-            className={`min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+            className={`btn-glow min-h-[44px] px-4 rounded-lg text-sm font-semibold transition-all whitespace-nowrap ${
               subTab === 'diary'
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -336,17 +338,21 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 space-y-3">
               <h2 className="font-display font-bold text-base text-[var(--text-primary)]">Быстрые вопросы</h2>
               <div className="space-y-2">
-                {QUICK_PROMPTS.map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => handleSend(q)}
-                    className="app-btn w-full min-h-[46px] px-3.5 py-2.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-left text-sm font-medium text-[var(--text-primary)] transition-colors"
-                  >
-                    {q}
-                  </button>
-                ))}
+                {QUICK_PROMPTS.map((q, idx) => {
+                  const tones = ['violet', 'blue', 'emerald', 'amber'] as const;
+                  return (
+                    <button
+                      key={q}
+                      type="button"
+                      disabled={sending}
+                      data-tone={tones[idx % tones.length]}
+                      onClick={() => handleSend(q)}
+                      className="btn-glow app-btn w-full min-h-[46px] px-3.5 py-2.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-left text-sm font-medium text-[var(--text-primary)] transition-all"
+                    >
+                      {q}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

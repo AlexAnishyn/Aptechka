@@ -1058,6 +1058,174 @@
   --nav-glow: 0 4px 18px -2px rgba(167, 139, 250, 0.48), 0 0 0 1px rgba(167, 139, 250, 0.45);
 }
 
+/* ============================================================================
+   VIVID MEDICATION STUDIO PHOTOS (Rich, Saturated, Non-Washed-Out)
+   ============================================================================ */
+.med-photo-frame {
+  box-shadow:
+    inset 0 0 0 1px rgba(15, 23, 42, 0.08),
+    0 3px 10px -2px rgba(15, 23, 42, 0.12);
+}
+
+.dark .med-photo-frame {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 4px 12px -2px rgba(0, 0, 0, 0.42);
+}
+
+.med-photo-vivid {
+  filter: saturate(1.36) contrast(1.09) brightness(1.03);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), filter 200ms ease;
+}
+
+.med-photo-frame:hover .med-photo-vivid {
+  filter: saturate(1.44) contrast(1.11) brightness(1.04);
+  transform: scale(1.03);
+}
+
+/* ============================================================================
+   STYLE-AWARE SEMANTIC BUTTON GLOWS (.btn-glow)
+   Each action button gets its own characteristic colored glow in vibrant themes
+   (mosaic, apple, material, neobrutal), while restrained themes (editorial,
+   contrast) automatically disable multi-color glow to stay true to their style.
+   ============================================================================ */
+.btn-glow {
+  --btn-glow-idle: 0 2px 10px -3px rgba(59, 130, 246, 0.26);
+  --btn-glow-hover: 0 6px 18px -3px rgba(59, 130, 246, 0.48), 0 0 0 2px rgba(59, 130, 246, 0.18);
+  --btn-brutal-color: #2563EB;
+  box-shadow: var(--btn-glow-idle);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-glow:hover:not(:disabled),
+.btn-glow:focus-visible:not(:disabled) {
+  box-shadow: var(--btn-glow-hover);
+  transform: translateY(-1px);
+}
+
+.btn-glow:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-glow[data-tone="emerald"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(16, 185, 129, 0.34);
+  --btn-glow-hover: 0 7px 20px -3px rgba(16, 185, 129, 0.56), 0 0 0 2px rgba(16, 185, 129, 0.22);
+  --btn-brutal-color: #10B981;
+}
+
+.btn-glow[data-tone="blue"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(37, 99, 235, 0.32);
+  --btn-glow-hover: 0 7px 20px -3px rgba(37, 99, 235, 0.54), 0 0 0 2px rgba(59, 130, 246, 0.22);
+  --btn-brutal-color: #2563EB;
+}
+
+.btn-glow[data-tone="amber"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(245, 158, 11, 0.36);
+  --btn-glow-hover: 0 7px 20px -3px rgba(245, 158, 11, 0.58), 0 0 0 2px rgba(251, 191, 36, 0.26);
+  --btn-brutal-color: #F59E0B;
+}
+
+.btn-glow[data-tone="rose"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(244, 63, 94, 0.34);
+  --btn-glow-hover: 0 7px 20px -3px rgba(244, 63, 94, 0.56), 0 0 0 2px rgba(244, 63, 94, 0.22);
+  --btn-brutal-color: #E11D48;
+}
+
+.btn-glow[data-tone="violet"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(139, 92, 246, 0.34);
+  --btn-glow-hover: 0 7px 20px -3px rgba(139, 92, 246, 0.56), 0 0 0 2px rgba(139, 92, 246, 0.24);
+  --btn-brutal-color: #7C3AED;
+}
+
+.btn-glow[data-tone="teal"] {
+  --btn-glow-idle: 0 3px 12px -3px rgba(20, 184, 166, 0.32);
+  --btn-glow-hover: 0 7px 20px -3px rgba(20, 184, 166, 0.54), 0 0 0 2px rgba(20, 184, 166, 0.22);
+  --btn-brutal-color: #0D9488;
+}
+
+/* Dark mode luminous halo boosts */
+.dark .btn-glow[data-tone="emerald"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(52, 211, 153, 0.36);
+  --btn-glow-hover: 0 6px 22px -2px rgba(52, 211, 153, 0.62), 0 0 0 1.5px rgba(52, 211, 153, 0.45);
+}
+
+.dark .btn-glow[data-tone="blue"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(96, 165, 250, 0.36);
+  --btn-glow-hover: 0 6px 22px -2px rgba(96, 165, 250, 0.62), 0 0 0 1.5px rgba(96, 165, 250, 0.45);
+}
+
+.dark .btn-glow[data-tone="amber"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(251, 191, 36, 0.40);
+  --btn-glow-hover: 0 6px 22px -2px rgba(251, 191, 36, 0.66), 0 0 0 1.5px rgba(251, 191, 36, 0.48);
+}
+
+.dark .btn-glow[data-tone="rose"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(251, 113, 133, 0.38);
+  --btn-glow-hover: 0 6px 22px -2px rgba(251, 113, 133, 0.64), 0 0 0 1.5px rgba(251, 113, 133, 0.46);
+}
+
+.dark .btn-glow[data-tone="violet"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(167, 139, 250, 0.40);
+  --btn-glow-hover: 0 6px 22px -2px rgba(167, 139, 250, 0.66), 0 0 0 1.5px rgba(167, 139, 250, 0.48);
+}
+
+.dark .btn-glow[data-tone="teal"] {
+  --btn-glow-idle: 0 3px 14px -2px rgba(45, 212, 191, 0.36);
+  --btn-glow-hover: 0 6px 22px -2px rgba(45, 212, 191, 0.62), 0 0 0 1.5px rgba(45, 212, 191, 0.45);
+}
+
+/* Neo-Brutalism: crisp bold colored offset shadows instead of soft neon blur */
+:root[data-style="neobrutal"] .btn-glow {
+  border-width: 2px;
+  border-color: var(--border-strong);
+  box-shadow: 3px 3px 0px var(--btn-brutal-color);
+}
+
+:root[data-style="neobrutal"] .btn-glow:hover:not(:disabled),
+:root[data-style="neobrutal"] .btn-glow:focus-visible:not(:disabled) {
+  box-shadow: 4px 4px 0px var(--btn-brutal-color);
+  transform: translate(-1px, -1px);
+}
+
+/* Editorial (Classic Book Serif): refined sepia/burgundy — NO multi-color rainbow glows */
+:root[data-style="editorial"] .btn-glow {
+  --btn-glow-idle: none;
+  --btn-glow-hover: 0 3px 10px -3px rgba(127, 45, 58, 0.24);
+}
+
+:root[data-style="editorial"] .nav-cat-btn {
+  --nav-bg: transparent;
+  --nav-bg-hover: var(--bg-surface-muted);
+  --nav-border: var(--border-soft);
+  --nav-text: var(--text-secondary);
+  --nav-active-bg: var(--accent-soft);
+  --nav-active-border: var(--accent);
+  --nav-active-text: var(--accent-text);
+  --nav-glow: none;
+}
+
+/* High Contrast (WCAG AAA): strict solid high-contrast borders — NO decorative multi-color glows */
+:root[data-style="contrast"] .btn-glow {
+  --btn-glow-idle: none;
+  --btn-glow-hover: 0 0 0 2px var(--border-strong);
+}
+
+:root[data-style="contrast"] .nav-cat-btn {
+  --nav-bg: var(--bg-surface);
+  --nav-bg-hover: var(--bg-surface-hover);
+  --nav-border: var(--border-strong);
+  --nav-text: var(--text-primary);
+  --nav-active-bg: var(--accent);
+  --nav-active-border: var(--border-strong);
+  --nav-active-text: var(--accent-btn-text);
+  --nav-glow: none;
+}
+
 /* Senior Mode ergonomic typography & touch target elevation */
 .senior-mode {
   font-size: 1.18rem;
