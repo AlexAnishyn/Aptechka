@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   DiagnosisExtractionResult,
   FamilyMember,
+  MedicationLookupResult,
   PrescriptionScanResult,
 } from '../types/models';
 import { DEMO_BOX_SCAN_RESULT, DEMO_PRESCRIPTION_SCAN_RESULT } from '../data/seedData';
@@ -11,10 +12,11 @@ import {
   DEMO_DOCTOR_CONCLUSION_RESULT,
   extractDiagnosesOffline,
 } from '../utils/diagnosisExtractor';
-import { detectRedFlags } from '../utils/safetyEngine';
-import { getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
+import { detectRedFlags, evaluateFullScheduleSafety } from '../utils/safetyEngine';
+import { getExpiryInfo, MEAL_LABELS, toIsoDate } from '../utils/scheduleEngine';
 import { answerOfflineAssistant } from '../utils/offlineAiEngine';
 import { isRunningInNativeApk } from '../utils/nativeBridge';
+import { formatDoseTextForForm, lookupMedicationOffline } from '../utils/medicationLookup';
 
 export function resolveApiUrl(path: string, apiBaseUrl?: string): string {
   const base = (apiBaseUrl || '').trim().replace(/\/+$/, '');
@@ -169,46 +171,100 @@ export async function extractDiagnosesFromInput(params: {
 function buildContextSummary(db: AptetchkaDatabase, activeMember?: FamilyMember): string {
   const today = toIsoDate(new Date());
   const memberId = activeMember?.id || db.active_member_id;
-  const activeCourseLines = db.courses
-    .filter((c) => c.is_active && (!c.member_id || c.member_id === memberId))
+  const activeCourses = db.courses.filter(
+    (c) => c.is_active && (!c.member_id || c.member_id === memberId),
+  );
+
+  const scheduleEntries = activeCourses
     .map((c) => {
       const med = db.medications.find((m) => m.id === c.medication_id);
       if (!med) return null;
-      return `- ${med.name} (МНН: ${med.inn}), ${c.dose_text}, время: ${c.times.join(', ')}`;
+      return { course: c, medication: med };
     })
-    .filter(Boolean);
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
-  const memberConditions = (db.medical_conditions || [])
-    .filter((c) => c.member_id === memberId)
-    .map((c) => `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''} [${c.status}]`);
+  const drugCourseLines = scheduleEntries
+    .filter((item) => item.medication.category !== 'natural_remedy')
+    .map(
+      ({ course, medication }) =>
+        `- ${medication.name} (МНН: ${medication.inn}), ${course.dose_text}, ${MEAL_LABELS[course.meal_relation]}, время: ${course.times.join(', ')}`,
+    );
 
-  const stockLines = db.medications.map((m) => {
-    const exp = getExpiryInfo(m.expiry_date, today);
-    const expNote = exp.status === 'expired' ? 'ПРОСРОЧЕН' : `годен до ${m.expiry_date}`;
-    return `- ${m.name} (${m.inn}, ${m.dosage}): остаток ${m.quantity_current} ${m.unit}, ${expNote}. От чего: ${m.indications}`;
+  const naturalCourseLines = scheduleEntries
+    .filter((item) => item.medication.category === 'natural_remedy')
+    .map(
+      ({ course, medication }) =>
+        `- ${medication.name} (${medication.inn}), ${course.dose_text}, ${MEAL_LABELS[course.meal_relation]}, время: ${course.times.join(', ')}${
+          medication.preparation_note ? ` — ${medication.preparation_note}` : ''
+        }`,
+    );
+
+  const memberConditions = (db.medical_conditions || []).filter(
+    (c) => !c.member_id || c.member_id === memberId,
+  );
+  const conditionLines = memberConditions.map(
+    (c) => `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''} [${c.status}]`,
+  );
+
+  const computedAdvice = evaluateFullScheduleSafety({
+    entries: scheduleEntries.map(({ course, medication }) => ({
+      medication,
+      times: course.times,
+      meal_relation: course.meal_relation,
+    })),
+    conditions: memberConditions,
+    member: activeMember,
   });
+
+  const adviceLines = computedAdvice.map(
+    (a) => `- [${a.severity.toUpperCase()}] ${a.title}: ${a.description}`,
+  );
+
+  const stockLines = db.medications
+    .filter((m) => m.in_pharmacy !== false)
+    .map((m) => {
+      const exp = getExpiryInfo(m.expiry_date, today);
+      const expNote = exp.status === 'expired' ? 'ПРОСРОЧЕН' : `годен до ${m.expiry_date}`;
+      return `- ${m.name} (${m.inn}, ${m.dosage}): остаток ${m.quantity_current} ${m.unit}, ${expNote}. От чего: ${m.indications}`;
+    });
 
   const pName = activeMember?.name || db.profile.name;
   const pYear = activeMember?.birth_year ?? db.profile.birth_year;
+  const pAge = pYear ? new Date().getFullYear() - pYear : null;
+  const pSex = activeMember?.sex || db.profile.sex;
+  const sexLabel = pSex === 'female' ? 'женский' : pSex === 'male' ? 'мужской' : '';
+  const pHeight = activeMember?.height_cm;
+  const pWeight = activeMember?.weight_kg;
+  const bmi =
+    pHeight && pWeight && pHeight > 50
+      ? (pWeight / Math.pow(pHeight / 100, 2)).toFixed(1)
+      : null;
   const pBlood = activeMember?.blood_type;
   const pChron = activeMember?.chronic_conditions || db.profile.chronic_conditions;
   const pAllergy = activeMember?.allergies || db.profile.allergies;
+  const pLifestyle = activeMember?.lifestyle_notes || db.profile.lifestyle_notes;
 
   const profileLine = [
-    pName ? `Пациент: ${pName}` : '',
-    pYear ? `Год рождения: ${pYear}` : '',
+    pName ? `Имя (как обращаться): ${pName}` : '',
+    pYear ? `Год рождения: ${pYear} (возраст ~${pAge} лет)` : '',
+    sexLabel ? `Пол: ${sexLabel}` : '',
+    pHeight ? `Рост: ${pHeight} см` : '',
+    pWeight ? `Вес: ${pWeight} кг${bmi ? ` (ИМТ ${bmi})` : ''}` : '',
     pBlood ? `Группа крови: ${pBlood}` : '',
     pChron ? `Особенности: ${pChron}` : '',
-    pAllergy ? `Аллергии: ${pAllergy}` : '',
+    pAllergy ? `Аллергии и непереносимость: ${pAllergy}` : '',
+    pLifestyle ? `Привычки и образ жизни: ${pLifestyle}` : '',
   ]
     .filter(Boolean)
     .join('; ');
 
   return [
-    profileLine ? `Профиль: ${profileLine}` : 'Профиль не заполнен',
-    `Диагнозы из медкарты:\n${memberConditions.length ? memberConditions.join('\n') : 'Не указаны'}`,
-    `Активные курсы:\n${activeCourseLines.length ? activeCourseLines.join('\n') : 'Нет активных курсов'}`,
-    `Домашняя аптечка:\n${stockLines.length ? stockLines.join('\n') : 'Аптечка пуста'}`,
+    profileLine ? `Личный профиль пользователя: ${profileLine}` : 'Личный профиль пока не заполнен',
+    `Особенности здоровья и наблюдения:\n${conditionLines.length ? conditionLines.join('\n') : 'Не указаны'}`,
+    `Активное расписание лекарств:\n${drugCourseLines.length ? drugCourseLines.join('\n') : 'Нет активных лекарств'}`,
+    `Народные средства, напитки и привычки в расписании:\n${naturalCourseLines.length ? naturalCourseLines.join('\n') : 'Не добавлены'}`,
+    `Автоматически выявленные замечания и советы по графику:\n${adviceLines.length ? adviceLines.join('\n') : 'Конфликтов не найдено'}`,
+    `Домашняя аптечка (препараты в наличии):\n${stockLines.length ? stockLines.join('\n') : 'Аптечка пуста'}`,
   ].join('\n\n');
 }
 
@@ -311,5 +367,66 @@ export async function sendCareTelegramAlert(params: {
     return { ok: true };
   } catch {
     return { ok: false, error: 'Не удалось связаться с сервером Telegram.' };
+  }
+}
+
+export async function lookupMedicationByName(
+  name: string,
+  apiBaseUrl?: string,
+): Promise<MedicationLookupResult> {
+  const cleaned = name.trim();
+  const offlineFallback = lookupMedicationOffline(cleaned);
+  if (!cleaned || cleaned.length < 2 || !canReachBackend(apiBaseUrl)) {
+    return offlineFallback;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(resolveApiUrl('/api/ai/lookup-medication', apiBaseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cleaned }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return offlineFallback;
+    const data = (await res.json()) as Partial<MedicationLookupResult>;
+    const form = data.form_type || offlineFallback.form_type;
+    const dosage = (data.dosage || offlineFallback.dosage).trim();
+    const amount =
+      typeof data.default_dose_amount === 'number' && data.default_dose_amount > 0
+        ? data.default_dose_amount
+        : offlineFallback.default_dose_amount;
+    return {
+      name: cleaned,
+      inn: data.inn || offlineFallback.inn,
+      category: data.category === 'natural_remedy' ? 'natural_remedy' : 'medication',
+      form_type: form,
+      dosage,
+      dosage_options:
+        Array.isArray(data.dosage_options) && data.dosage_options.length > 0
+          ? data.dosage_options
+          : [dosage],
+      unit: data.unit || offlineFallback.unit,
+      default_dose_amount: amount,
+      dose_text: formatDoseTextForForm(amount, form, dosage),
+      meal_relation: data.meal_relation || offlineFallback.meal_relation,
+      suggested_color: data.suggested_color || offlineFallback.suggested_color,
+      quantity_in_pack:
+        typeof data.quantity_in_pack === 'number' && data.quantity_in_pack > 0
+          ? data.quantity_in_pack
+          : offlineFallback.quantity_in_pack,
+      indications: data.indications || offlineFallback.indications,
+      simple_guide: {
+        purpose: data.simple_guide?.purpose || offlineFallback.simple_guide.purpose,
+        with_food: data.simple_guide?.with_food || offlineFallback.simple_guide.with_food,
+        avoid: data.simple_guide?.avoid || offlineFallback.simple_guide.avoid,
+        see_doctor: data.simple_guide?.see_doctor || offlineFallback.simple_guide.see_doctor,
+      },
+      source: 'ai',
+    };
+  } catch {
+    return offlineFallback;
   }
 }

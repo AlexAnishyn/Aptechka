@@ -4,10 +4,13 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  Leaf,
+  Loader2,
   Mic,
   MicOff,
   Minus,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   ShoppingBag,
@@ -19,20 +22,24 @@ import { PillAvatar } from '../components/PillAvatar';
 import { calculateStockForecast, getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
-type PharmacyFilter = 'all' | 'low' | 'expiring' | 'expired';
+type PharmacyFilter = 'all' | 'natural' | 'low' | 'expiring' | 'expired';
 
 interface PharmacyScreenProps {
   db: AptetchkaDatabase;
+  loadingImageMedIds?: string[];
   onOpenAddModal: () => void;
   onAdjustQuantity: (medId: string, delta: number) => void;
   onDeleteMedication: (medId: string) => void;
+  onRefreshMedicationImage?: (medId: string) => void;
 }
 
 export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   db,
+  loadingImageMedIds = [],
   onOpenAddModal,
   onAdjustQuantity,
   onDeleteMedication,
+  onRefreshMedicationImage,
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<PharmacyFilter>('all');
@@ -40,20 +47,25 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   const [listening, setListening] = useState(false);
   const [copiedList, setCopiedList] = useState(false);
 
+  const pharmacyMeds = useMemo(
+    () => db.medications.filter((m) => m.in_pharmacy !== false),
+    [db.medications],
+  );
+
   const todayStr = useMemo(() => toIsoDate(new Date()), []);
   const speechOk = isSpeechRecognitionSupported();
-  const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
+  const extraVocab = useMemo(() => pharmacyMeds.map((m) => m.name), [pharmacyMeds]);
 
   const forecastMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof calculateStockForecast>>();
-    for (const m of db.medications) {
+    for (const m of pharmacyMeds) {
       map.set(m.id, calculateStockForecast(m, db.courses, todayStr));
     }
     return map;
-  }, [db.medications, db.courses, todayStr]);
+  }, [pharmacyMeds, db.courses, todayStr]);
 
   const shoppingItems = useMemo(() => {
-    return db.medications
+    return pharmacyMeds
       .map((m) => ({
         med: m,
         forecast: forecastMap.get(m.id)!,
@@ -66,7 +78,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
           forecast.urgency === 'soon' ||
           exp.status === 'expired',
       );
-  }, [db.medications, forecastMap, todayStr, db.settings.expiry_warning_days]);
+  }, [pharmacyMeds, forecastMap, todayStr, db.settings.expiry_warning_days]);
 
   const handleShareShoppingList = async () => {
     const lines = shoppingItems.map(({ med, forecast, exp }) => {
@@ -93,10 +105,12 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   };
 
   const counts = useMemo(() => {
+    let natural = 0;
     let low = 0;
     let expiring = 0;
     let expired = 0;
-    for (const m of db.medications) {
+    for (const m of pharmacyMeds) {
+      if (m.category === 'natural_remedy') natural++;
       const fc = forecastMap.get(m.id);
       if (
         m.quantity_current <= db.settings.low_stock_threshold ||
@@ -110,22 +124,23 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
       if (exp.status === 'expired') expired++;
       else if (exp.status === 'expiring_soon') expiring++;
     }
-    return { all: db.medications.length, low, expiring, expired };
-  }, [db.medications, forecastMap, db.settings.low_stock_threshold, db.settings.expiry_warning_days, todayStr]);
+    return { all: pharmacyMeds.length, natural, low, expiring, expired };
+  }, [pharmacyMeds, forecastMap, db.settings.low_stock_threshold, db.settings.expiry_warning_days, todayStr]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return db.medications.filter((m) => {
+    return pharmacyMeds.filter((m) => {
       const exp = getExpiryInfo(m.expiry_date, todayStr, db.settings.expiry_warning_days);
+      if (filter === 'natural' && m.category !== 'natural_remedy') return false;
       if (filter === 'low' && m.quantity_current > db.settings.low_stock_threshold) return false;
       if (filter === 'expiring' && exp.status !== 'expiring_soon') return false;
       if (filter === 'expired' && exp.status !== 'expired') return false;
 
       if (!q) return true;
-      const haystack = `${m.name} ${m.inn} ${m.dosage} ${m.indications} ${m.simple_guide.purpose}`.toLowerCase();
+      const haystack = `${m.name} ${m.inn} ${m.dosage} ${m.indications} ${m.preparation_note || ''} ${m.simple_guide.purpose}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [db.medications, filter, query, todayStr, db.settings.low_stock_threshold, db.settings.expiry_warning_days]);
+  }, [pharmacyMeds, filter, query, todayStr, db.settings.low_stock_threshold, db.settings.expiry_warning_days]);
 
   const handleVoiceSearch = () => {
     if (listening) return;
@@ -144,6 +159,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
 
   const filterOptions: Array<{ id: PharmacyFilter; label: string; count: number }> = [
     { id: 'all', label: 'Все', count: counts.all },
+    { id: 'natural', label: 'Народные', count: counts.natural },
     { id: 'low', label: 'Заканчиваются', count: counts.low },
     { id: 'expiring', label: 'Истекает срок', count: counts.expiring },
     { id: 'expired', label: 'Просрочено', count: counts.expired },
@@ -318,14 +334,37 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
               >
                 <div className="space-y-4">
                   <div className="flex items-start gap-4">
-                    <PillAvatar
-                      formType={med.form_type}
-                      colorPrimary={med.color_primary}
-                      colorSecondary={med.color_secondary}
-                      hasScoreLine={med.has_score_line}
-                      photoPath={med.photo_path}
-                      size={64}
-                    />
+                    <div className="relative shrink-0">
+                      <PillAvatar
+                        formType={med.form_type}
+                        colorPrimary={med.color_primary}
+                        colorSecondary={med.color_secondary}
+                        hasScoreLine={med.has_score_line}
+                        photoPath={med.photo_path}
+                        cleanPhoto
+                        size={78}
+                        className="shadow-xs"
+                      />
+                      {loadingImageMedIds.includes(med.id) && (
+                        <div
+                          aria-label="Подбираем фото препарата"
+                          className="absolute inset-0 rounded-2xl bg-white/75 flex items-center justify-center"
+                        >
+                          <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
+                        </div>
+                      )}
+                      {onRefreshMedicationImage && !loadingImageMedIds.includes(med.id) && (
+                        <button
+                          type="button"
+                          onClick={() => onRefreshMedicationImage(med.id)}
+                          title="Найти или обновить фото упаковки"
+                          aria-label={`Обновить фото ${med.name}`}
+                          className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-secondary)] hover:text-[var(--accent-text)] shadow-xs flex items-center justify-center"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between gap-2">
                         <h2 className="font-display text-lg font-bold text-[var(--text-primary)] leading-snug">
@@ -341,8 +380,22 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-                      <p className="text-sm text-[var(--text-secondary)] truncate">{med.inn}</p>
+                      <p className="text-sm text-[var(--text-secondary)] truncate flex items-center gap-1.5">
+                        {med.category === 'natural_remedy' && (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] shrink-0">
+                            <Leaf className="w-3.5 h-3.5" />
+                            <span>Народное</span>
+                            <span aria-hidden="true">·</span>
+                          </span>
+                        )}
+                        <span className="truncate">{med.inn}</span>
+                      </p>
                       <p className="text-sm text-[var(--text-primary)] mt-1.5 line-clamp-2">{med.indications}</p>
+                      {med.preparation_note && (
+                        <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">
+                          {med.preparation_note}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -449,7 +502,9 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                   colorPrimary={guideMed.color_primary}
                   colorSecondary={guideMed.color_secondary}
                   hasScoreLine={guideMed.has_score_line}
-                  size={52}
+                  photoPath={guideMed.photo_path}
+                  cleanPhoto
+                  size={60}
                 />
                 <div>
                   <h2 id="guide-modal-title" className="font-display text-xl font-bold text-[var(--text-primary)]">

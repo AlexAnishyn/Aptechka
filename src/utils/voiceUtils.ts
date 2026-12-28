@@ -1,4 +1,5 @@
 import type {
+  AlarmSoundId,
   MealRelation,
   PillFormType,
   VoiceEngine,
@@ -90,6 +91,9 @@ export const PILL_FORM_LABELS: Record<PillFormType, string> = {
   sachet: 'пакетик порошка',
   ampoule: 'ампула',
   patch: 'лечебный пластырь',
+  herbs: 'травы или семена',
+  infusion: 'отвар или настой',
+  food_remedy: 'натуральное средство',
 };
 
 export const PILL_COLOR_NAMES: Record<string, string> = {
@@ -403,8 +407,42 @@ export function buildDoseVoiceAnnouncement(params: {
   return `В ${params.time} нужно принять: ${params.doseText}, ${shapePhrase}, препарат ${params.name}. ${mealText}.`;
 }
 
-export function playGentleAlarmChime(): () => void {
-  if (typeof window === 'undefined') return () => {};
+export interface AlarmSoundOption {
+  id: AlarmSoundId;
+  name: string;
+  description: string;
+}
+
+export const ALARM_SOUND_OPTIONS: AlarmSoundOption[] = [
+  {
+    id: 'gentle_bell',
+    name: 'Мягкий колокольчик',
+    description: 'Спокойный нарастающий перезвон, не пугает при срабатывании',
+  },
+  {
+    id: 'morning_chime',
+    name: 'Утренний аккорд',
+    description: 'Светлая мелодия из четырёх нот с тёплым тембром',
+  },
+  {
+    id: 'clear_pulse',
+    name: 'Чёткий сигнал',
+    description: 'Отчётливые двойные импульсы — хорошо слышно из другой комнаты',
+  },
+  {
+    id: 'urgent_classic',
+    name: 'Настойчивый будильник',
+    description: 'Классический ритмичный будильник для важных лекарств',
+  },
+  {
+    id: 'voice_only',
+    name: 'Только голос без мелодии',
+    description: 'Без сигнала — только голосовое объявление препарата',
+  },
+];
+
+export function playAlarmSound(soundId: AlarmSoundId = 'gentle_bell', onceOnly = false): () => void {
+  if (typeof window === 'undefined' || soundId === 'voice_only') return () => {};
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -413,39 +451,107 @@ export function playGentleAlarmChime(): () => void {
   let stopped = false;
   let timerId: number | null = null;
   const ctx = new AudioCtx();
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
 
-  const playNotes = (gainLevel: number) => {
+  const patterns: Record<
+    Exclude<AlarmSoundId, 'voice_only'>,
+    {
+      notes: number[];
+      stepSec: number;
+      durSec: number;
+      wave: OscillatorType;
+      repeatMs: number;
+      baseGain: number;
+    }
+  > = {
+    gentle_bell: {
+      notes: [523.25, 659.25, 783.99],
+      stepSec: 0.22,
+      durSec: 0.5,
+      wave: 'sine',
+      repeatMs: 2600,
+      baseGain: 0.1,
+    },
+    morning_chime: {
+      notes: [440, 554.37, 659.25, 880],
+      stepSec: 0.18,
+      durSec: 0.55,
+      wave: 'triangle',
+      repeatMs: 2800,
+      baseGain: 0.11,
+    },
+    clear_pulse: {
+      notes: [880, 880, 1046.5],
+      stepSec: 0.16,
+      durSec: 0.24,
+      wave: 'triangle',
+      repeatMs: 1900,
+      baseGain: 0.14,
+    },
+    urgent_classic: {
+      notes: [987.77, 1318.5, 987.77, 1318.5],
+      stepSec: 0.13,
+      durSec: 0.18,
+      wave: 'square',
+      repeatMs: 1500,
+      baseGain: 0.08,
+    },
+  };
+
+  const cfg = patterns[soundId] || patterns.gentle_bell;
+
+  const playCycle = (gainLevel: number) => {
     if (stopped) return;
-    const notes = [523.25, 659.25, 783.99];
     const now = ctx.currentTime;
-    notes.forEach((freq, idx) => {
+    cfg.notes.forEach((freq, idx) => {
+      const startAt = now + idx * cfg.stepSec;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.22);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.22);
-      gain.gain.exponentialRampToValueAtTime(gainLevel, now + idx * 0.22 + 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.22 + 0.5);
+      osc.type = cfg.wave;
+      osc.frequency.setValueAtTime(freq, startAt);
+      gain.gain.setValueAtTime(0.001, startAt);
+      gain.gain.exponentialRampToValueAtTime(gainLevel, startAt + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, startAt + cfg.durSec);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + idx * 0.22);
-      osc.stop(now + idx * 0.22 + 0.55);
+      osc.start(startAt);
+      osc.stop(startAt + cfg.durSec + 0.05);
     });
   };
 
   let step = 0;
-  playNotes(0.08);
-  timerId = window.setInterval(() => {
-    step += 1;
-    const level = Math.min(0.24, 0.08 + step * 0.04);
-    playNotes(level);
-  }, 2600);
+  playCycle(cfg.baseGain);
+
+  if (onceOnly) {
+    const closeAfter = Math.round((cfg.notes.length * cfg.stepSec + cfg.durSec + 0.25) * 1000);
+    timerId = window.setTimeout(() => {
+      if (!stopped) {
+        stopped = true;
+        ctx.close().catch(() => {});
+      }
+    }, closeAfter);
+  } else {
+    timerId = window.setInterval(() => {
+      step += 1;
+      const level = Math.min(cfg.baseGain * 2.4, cfg.baseGain + step * 0.03);
+      playCycle(level);
+    }, cfg.repeatMs);
+  }
 
   return () => {
     stopped = true;
-    if (timerId !== null) window.clearInterval(timerId);
+    if (timerId !== null) {
+      window.clearInterval(timerId);
+      window.clearTimeout(timerId);
+    }
     ctx.close().catch(() => {});
   };
+}
+
+export function playGentleAlarmChime(): () => void {
+  return playAlarmSound('gentle_bell', false);
 }
 
 interface SpeechRecognitionEventLike {

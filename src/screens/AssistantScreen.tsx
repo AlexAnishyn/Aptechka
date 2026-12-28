@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  FileDown,
   Loader2,
   Mic,
   MicOff,
@@ -20,8 +19,7 @@ import type {
   HealthDiaryEntry,
   SafetyAlert,
 } from '../types/models';
-import { DoctorReportModal } from '../components/DoctorReportModal';
-import { cleanTelHref } from '../components/FamilySwitcher';
+import { cleanTelHref } from '../utils/phoneUtils';
 import { askMedicalAssistant } from '../services/aiClient';
 import { detectRedFlags } from '../utils/safetyEngine';
 import { calculateAdherencePercent } from '../utils/scheduleEngine';
@@ -42,10 +40,10 @@ interface AssistantScreenProps {
 }
 
 const QUICK_PROMPTS = [
+  'Разобрать мой график с народными средствами',
+  'Можно ли пить чай с мёдом с моими таблетками?',
   'Проверить совместимость моих лекарств',
-  'Можно ли пить кофе или грейпфрут с моим курсом?',
   'Что в моей аптечке от головной боли?',
-  'Объясни мой последний рецепт',
 ];
 
 const DIARY_TYPE_LABELS: Record<DiaryEntryType, string> = {
@@ -79,7 +77,6 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const [valSecondary, setValSecondary] = useState('80');
   const [pulse, setPulse] = useState('70');
   const [diaryNote, setDiaryNote] = useState('');
-  const [showReport, setShowReport] = useState(false);
 
   const speechOk = isSpeechRecognitionSupported();
   const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
@@ -294,10 +291,10 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-            Помощник и дневник · {activeMember.name}
+            Помощник и дневник
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Работает даже без интернета: учитывает курсы профиля «{activeMember.name}», аптечку и базу совместимости.
+            Работает даже без интернета: учитывает ваш профиль, активные курсы, аптечку и базу совместимости.
           </p>
         </div>
 
@@ -326,7 +323,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            Дневник и PDF-отчёт
+            Дневник замеров
           </button>
         </div>
       </div>
@@ -357,7 +354,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               <div className="flex items-center gap-2 text-[var(--accent-text)]">
                 <ShieldCheck className="w-5 h-5" />
                 <h2 className="font-display font-bold text-base text-[var(--text-primary)]">
-                  Автопроверка безопасности
+                  Забота и подсказки по графику
                 </h2>
               </div>
               {safetyAlerts.length === 0 ? (
@@ -372,12 +369,18 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                       className={`rounded-xl p-3 text-sm border ${
                         alert.severity === 'critical'
                           ? 'bg-[var(--danger-soft)] text-[var(--text-primary)] border-[var(--danger-border)]'
-                          : 'bg-[var(--warn-soft)] text-[var(--text-primary)] border-[var(--warn-border)]'
+                          : alert.severity === 'info'
+                            ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] border-[var(--accent-border)]'
+                            : 'bg-[var(--warn-soft)] text-[var(--text-primary)] border-[var(--warn-border)]'
                       }`}
                     >
                       <p
                         className={`font-semibold ${
-                          alert.severity === 'critical' ? 'text-[var(--danger-text)]' : 'text-[var(--warn-text)]'
+                          alert.severity === 'critical'
+                            ? 'text-[var(--danger-text)]'
+                            : alert.severity === 'info'
+                              ? 'text-[var(--accent-text)]'
+                              : 'text-[var(--warn-text)]'
                         }`}
                       >
                         {alert.title}
@@ -671,7 +674,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               {/* Minimalist SVG Chart */}
               {bpPoints.length < 2 ? (
                 <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-6 text-center text-sm text-[var(--text-secondary)]">
-                  Добавьте минимум 2 замера давления для «{activeMember.name}», чтобы увидеть график динамики.
+                  Добавьте минимум 2 замера давления, чтобы увидеть график динамики.
                 </div>
               ) : (
                 <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-4">
@@ -734,15 +737,6 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
                   </div>
                 </div>
               )}
-
-              <button
-                type="button"
-                onClick={() => setShowReport(true)}
-                className="senior-btn w-full min-h-[50px] px-5 rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2"
-              >
-                <FileDown className="w-5 h-5" />
-                <span>Сформировать PDF-отчёт для врача</span>
-              </button>
             </section>
 
             {/* Recent Diary Entries */}
@@ -795,15 +789,6 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
             </section>
           </div>
         </div>
-      )}
-
-      {showReport && (
-        <DoctorReportModal
-          db={db}
-          member={activeMember}
-          periodDays={diaryRange}
-          onClose={() => setShowReport(false)}
-        />
       )}
     </div>
   );

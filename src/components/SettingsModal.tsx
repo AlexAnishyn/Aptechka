@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Copy,
   Database,
-  Download,
+  ExternalLink,
+  FolderOpen,
   HeartHandshake,
   Loader2,
+  MessageCircle,
   Moon,
   Palette,
-  PhoneCall,
   RefreshCw,
-  Send,
+  RotateCcw,
   Share2,
-  ShieldAlert,
+  ShieldCheck,
   Sun,
   Trash2,
   Upload,
@@ -24,33 +26,50 @@ import type {
   AppSettings,
   AptetchkaDatabase,
   FamilyMember,
-  MemberAccessLevel,
-  MemberRelation,
+  PreferredMessenger,
+  RelativeSectionPermissions,
+  RelativeShareGrant,
+  SectionAccessLevel,
+  SharedProfileSnapshot,
   ThemeStyle,
-  UserProfile,
   VoicePresetId,
 } from '../types/models';
-import { sendCareTelegramAlert } from '../services/aiClient';
-import { exportDatabaseJson, parseImportedDatabaseJson } from '../data/localDb';
-import { ACCESS_LEVEL_LABELS, cleanTelHref, RELATION_LABELS } from './FamilySwitcher';
+import { parseImportedDatabaseJson } from '../data/localDb';
 import { speakRussian, VOICE_PRESETS } from '../utils/voiceUtils';
 import { clearTtsCache, getTtsCacheCount } from '../utils/ttsCache';
 import {
-  checkForAppUpdate,
-  getAppVersionInfo,
-  saveGithubRepoOverride,
-  type UpdateCheckResult,
-} from '../utils/appUpdate';
+  ACCESS_LEVEL_LABELS,
+  buildSharedSnapshotForRelative,
+  DEFAULT_RELATIVE_PERMISSIONS,
+  fetchSharedProfileByCode,
+  generateInviteCode,
+  publishRelativeShare,
+  SECTION_SHARE_META,
+} from '../utils/relativeShare';
+import type { EmergencyCountryInfo } from '../utils/emergencyGeo';
+import { buildMessengerLinks, getPreferredMessengerUrl } from '../utils/messengerLinks';
+import {
+  fetchAutoBackupFileContent,
+  fetchAutoBackupStatus,
+  formatBackupBytes,
+  getChosenLocalFolderName,
+  isLocalFolderPickerSupported,
+  openAutoBackupFolder,
+  performAutoBackup,
+  pickCustomSafeBackupFolder,
+  type AutoBackupFileEntry,
+  type AutoBackupStatus,
+} from '../utils/autoBackup';
 
 interface SettingsModalProps {
   db: AptetchkaDatabase;
   activeMember: FamilyMember;
-  onUpdateProfile: (profile: UserProfile) => void;
+  detectedEmergency?: EmergencyCountryInfo | null;
+  autoBackupStatus?: AutoBackupStatus | null;
+  onAutoBackupUpdated?: (status: AutoBackupStatus) => void;
   onUpdateSettings: (settings: AppSettings) => void;
-  onSelectMember: (memberId: string) => void;
-  onAddMember: (member: Omit<FamilyMember, 'id' | 'created_at'>) => void;
-  onUpdateMember: (memberId: string, patch: Partial<FamilyMember>) => void;
-  onDeleteMember: (memberId: string) => void;
+  onUpdateRelativeShares: (shares: RelativeShareGrant[]) => void;
+  onOpenSharedProfile: (snapshot: SharedProfileSnapshot) => void;
   onImportDatabase: (nextDb: AptetchkaDatabase) => void;
   onClose: () => void;
 }
@@ -133,70 +152,174 @@ const SPEECH_SPEED_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 1.15, label: 'Быстрее (1.15×)' },
 ];
 
-const AVATAR_COLORS = ['#2E7D5B', '#3E6B99', '#9C532A', '#7A4E9E', '#C97A16', '#B23326'];
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   db,
   activeMember,
-  onUpdateProfile,
+  detectedEmergency,
+  autoBackupStatus,
+  onAutoBackupUpdated,
   onUpdateSettings,
-  onSelectMember,
-  onAddMember,
-  onUpdateMember,
-  onDeleteMember,
+  onUpdateRelativeShares,
+  onOpenSharedProfile,
   onImportDatabase,
   onClose,
 }) => {
-  const [profile, setProfile] = useState<UserProfile>({
-    name: activeMember.name,
-    birth_year: activeMember.birth_year,
-    chronic_conditions: activeMember.chronic_conditions,
-    allergies: activeMember.allergies,
-  });
   const [settings, setSettings] = useState<AppSettings>({
     ...db.settings,
-    care: { ...db.settings.care },
+    care: {
+      ...db.settings.care,
+      preferred_messenger: db.settings.care.preferred_messenger || 'whatsapp',
+    },
   });
 
-  // Quick Add Family Member form
-  const [showAddMember, setShowAddMember] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newRelation, setNewRelation] = useState<MemberRelation>('mother');
-  const [newYear, setNewYear] = useState('1960');
-  const [newPhone, setNewPhone] = useState('');
-  const [newMyAccess, setNewMyAccess] = useState<MemberAccessLevel>('schedule');
-  const [newChronic, setNewChronic] = useState('');
-  const [newAllergy, setNewAllergy] = useState('');
-  const [newColor, setNewColor] = useState(AVATAR_COLORS[1]);
-
-  const [telegramStatus, setTelegramStatus] = useState<string | null>(null);
-  const [sendingTg, setSendingTg] = useState(false);
+  const [contactStatus, setContactStatus] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [voiceTestState, setVoiceTestState] = useState<{
     id: VoicePresetId;
     phase: 'loading' | 'playing';
   } | null>(null);
   const [ttsCacheCount, setTtsCacheCount] = useState<number>(0);
-  const appVersionInfo = getAppVersionInfo();
-  const [githubRepoInput, setGithubRepoInput] = useState<string>(appVersionInfo.githubRepo);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+
+  // Safe-folder automatic backup state
+  const [backupInfo, setBackupInfo] = useState<AutoBackupStatus | null>(autoBackupStatus || null);
+  const [backupFolderOpen, setBackupFolderOpen] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoringFileName, setRestoringFileName] = useState<string | null>(null);
+  const [chosenLocalFolder, setChosenLocalFolder] = useState<string | null>(() =>
+    getChosenLocalFolderName(),
+  );
+
+  // Relative granular access sharing state
+  const [shares, setShares] = useState<RelativeShareGrant[]>(() => db.relative_shares || []);
+  const [relName, setRelName] = useState('');
+  const [relRelation, setRelRelation] = useState('Дочь');
+  const [relPhone, setRelPhone] = useState('');
+  const [relPerms, setRelPerms] = useState<RelativeSectionPermissions>({
+    ...DEFAULT_RELATIVE_PERMISSIONS,
+  });
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [syncingShareId, setSyncingShareId] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joiningCode, setJoiningCode] = useState(false);
 
   useEffect(() => {
     getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
   }, []);
 
-  const handleCheckAppUpdate = async () => {
-    const savedRepo = saveGithubRepoOverride(githubRepoInput);
-    if (savedRepo) {
-      setGithubRepoInput(savedRepo);
+  useEffect(() => {
+    let active = true;
+    fetchAutoBackupStatus(settings.api_base_url)
+      .then((status) => {
+        if (!active || !status) return;
+        setBackupInfo(status);
+        onAutoBackupUpdated?.(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settings.api_base_url]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const handleAddRelativeShare = async () => {
+    const cleanName = relName.trim();
+    if (!cleanName) {
+      setShareFeedback('Укажите имя родственника или близкого.');
+      return;
     }
-    setCheckingUpdate(true);
+    const newGrant: RelativeShareGrant = {
+      id: `share-${Date.now()}`,
+      name: cleanName,
+      relation: relRelation.trim() || 'Близкий',
+      phone: relPhone.trim() || undefined,
+      invite_code: generateInviteCode(),
+      permissions: { ...relPerms },
+      created_at: new Date().toISOString(),
+    };
+    const nextShares = [newGrant, ...shares];
+    setShares(nextShares);
+    onUpdateRelativeShares(nextShares);
+    setRelName('');
+    setRelPhone('');
+    setSyncingShareId(newGrant.id);
+    const snapshot = buildSharedSnapshotForRelative({ ...db, relative_shares: nextShares }, newGrant);
+    const res = await publishRelativeShare(snapshot, settings.api_base_url);
+    setSyncingShareId(null);
+    if (res.ok) {
+      const synced = nextShares.map((g) =>
+        g.id === newGrant.id ? { ...g, last_synced_at: new Date().toISOString() } : g,
+      );
+      setShares(synced);
+      onUpdateRelativeShares(synced);
+      setShareFeedback(
+        `Доступ для «${cleanName}» создан! Передайте код ${newGrant.invite_code} для входа в Aptechka.`,
+      );
+    } else {
+      setShareFeedback(`Доступ сохранён локально (код ${newGrant.invite_code}). ${res.error || ''}`);
+    }
+  };
+
+  const handleChangeGrantPerm = async (
+    grantId: string,
+    section: keyof RelativeSectionPermissions,
+    level: SectionAccessLevel,
+  ) => {
+    const nextShares = shares.map((g) =>
+      g.id === grantId
+        ? { ...g, permissions: { ...g.permissions, [section]: level } }
+        : g,
+    );
+    setShares(nextShares);
+    onUpdateRelativeShares(nextShares);
+    const updated = nextShares.find((g) => g.id === grantId);
+    if (updated) {
+      setSyncingShareId(grantId);
+      const snapshot = buildSharedSnapshotForRelative({ ...db, relative_shares: nextShares }, updated);
+      await publishRelativeShare(snapshot, settings.api_base_url);
+      setSyncingShareId(null);
+      setShareFeedback(`Права доступа для «${updated.name}» обновлены.`);
+    }
+  };
+
+  const handleDeleteGrant = (grantId: string) => {
+    const nextShares = shares.filter((g) => g.id !== grantId);
+    setShares(nextShares);
+    onUpdateRelativeShares(nextShares);
+    setShareFeedback('Родственник удалён из списка доступа.');
+  };
+
+  const handleCopyInviteCode = async (grant: RelativeShareGrant) => {
+    const shareUrl = `${window.location.origin}/?autostart=1&share=${encodeURIComponent(grant.invite_code)}`;
+    const text = `Aptechka — доступ к профилю (${activeMember.name || 'близкого'}). Код: ${grant.invite_code} · Ссылка: ${shareUrl}`;
     try {
-      const res = await checkForAppUpdate(savedRepo || githubRepoInput);
-      setUpdateResult(res);
-    } finally {
-      setCheckingUpdate(false);
+      await navigator.clipboard.writeText(text);
+      setShareFeedback(`Код ${grant.invite_code} и ссылка скопированы — отправьте их «${grant.name}».`);
+    } catch {
+      setShareFeedback(`Код доступа для «${grant.name}»: ${grant.invite_code}`);
+    }
+  };
+
+  const handleOpenByCode = async (overrideCode?: string) => {
+    const code = (overrideCode ?? joinCodeInput).trim().toUpperCase();
+    if (!code) {
+      setShareFeedback('Введите код доступа, который вам прислал близкий.');
+      return;
+    }
+    setJoiningCode(true);
+    setShareFeedback(null);
+    const res = await fetchSharedProfileByCode(code, settings.api_base_url);
+    setJoiningCode(false);
+    if (res.ok) {
+      onOpenSharedProfile(res.snapshot);
+    } else {
+      setShareFeedback(res.error);
     }
   };
 
@@ -207,30 +330,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSaveAll = () => {
-    onUpdateProfile(profile);
     onUpdateSettings(settings);
     onClose();
-  };
-
-  const handleCreateFamilyMember = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim() || db.family_members.length >= 20) return;
-    onAddMember({
-      name: newName.trim(),
-      relation: newRelation,
-      birth_year: newYear ? Number(newYear) : null,
-      phone: newPhone.trim() || undefined,
-      my_access_granted_to_them: newMyAccess,
-      their_access_granted_to_me: 'none',
-      chronic_conditions: newChronic.trim(),
-      allergies: newAllergy.trim(),
-      avatar_color: newColor,
-    });
-    setNewName('');
-    setNewPhone('');
-    setNewChronic('');
-    setNewAllergy('');
-    setShowAddMember(false);
   };
 
   const handleTestVoice = (presetId?: VoicePresetId) => {
@@ -262,15 +363,94 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTtsCacheCount(0);
   };
 
-  const handleExportJson = () => {
-    const json = exportDatabaseJson({ ...db, profile, settings });
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `aptechka-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleSaveBackupNow = async () => {
+    setBackupBusy(true);
+    setImportStatus(null);
+    const saved = await performAutoBackup({ ...db, settings }, settings.api_base_url);
+    setBackupBusy(false);
+    if (saved) {
+      setBackupInfo(saved);
+      onAutoBackupUpdated?.(saved);
+      setImportStatus({
+        ok: true,
+        text: `Копия сохранена в безопасную папку: ${saved.latestFileName} (${formatBackupBytes(saved.sizeBytes)}).`,
+      });
+    } else {
+      setImportStatus({ ok: false, text: 'Не удалось записать автобэкап в файловую систему.' });
+    }
+  };
+
+  const handleOpenBackupFolder = async () => {
+    setBackupBusy(true);
+    const res = await openAutoBackupFolder(settings.api_base_url);
+    setBackupBusy(false);
+    setBackupFolderOpen(true);
+    if (res.ok) {
+      setBackupInfo((prev) => ({
+        ok: true,
+        folderPath: res.folderPath,
+        latestFilePath: prev?.latestFilePath || `${res.folderPath}/aptechka-autobackup-latest.json`,
+        latestFileName: prev?.latestFileName || 'aptechka-autobackup-latest.json',
+        savedAt: res.files[0]?.modifiedAt || prev?.savedAt || new Date().toISOString(),
+        sizeBytes: res.files[0]?.sizeBytes || prev?.sizeBytes || 0,
+        files: res.files,
+        locationKind: prev?.locationKind || 'safe_server_folder',
+      }));
+      setImportStatus({
+        ok: true,
+        text: res.openedExternally
+          ? `Папка открыта в проводнике: ${res.folderPath}`
+          : `Папка безопасных бэкапов: ${res.folderPath}`,
+      });
+    } else {
+      setImportStatus({ ok: false, text: res.error });
+    }
+  };
+
+  const handleCopyBackupPath = async () => {
+    const pathToCopy = backupInfo?.folderPath || '~/.aptechka-backups';
+    try {
+      await navigator.clipboard.writeText(pathToCopy);
+      setImportStatus({ ok: true, text: `Путь к папке скопирован: ${pathToCopy}` });
+    } catch {
+      setImportStatus({ ok: true, text: `Путь к папке: ${pathToCopy}` });
+    }
+  };
+
+  const handlePickLocalFolder = async () => {
+    setBackupBusy(true);
+    const res = await pickCustomSafeBackupFolder({ ...db, settings });
+    setBackupBusy(false);
+    if (res.ok) {
+      setChosenLocalFolder(res.folderName);
+      setImportStatus({
+        ok: true,
+        text: `Дополнительное автосохранение подключено к папке «${res.folderName}».`,
+      });
+    } else {
+      setImportStatus({ ok: false, text: res.error });
+    }
+  };
+
+  const handleRestoreFromBackupFile = async (entry: AutoBackupFileEntry) => {
+    setRestoringFileName(entry.name);
+    const res = await fetchAutoBackupFileContent(entry.name, settings.api_base_url);
+    setRestoringFileName(null);
+    if (!res.ok) {
+      setImportStatus({ ok: false, text: res.error });
+      return;
+    }
+    const parsed = parseImportedDatabaseJson(res.jsonText);
+    if (parsed.ok) {
+      onImportDatabase(parsed.data);
+      setSettings(parsed.data.settings);
+      setImportStatus({
+        ok: true,
+        text: `Данные восстановлены из файла ${entry.name}!`,
+      });
+    } else {
+      setImportStatus({ ok: false, text: parsed.error });
+    }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -282,7 +462,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const parsed = parseImportedDatabaseJson(reader.result);
       if (parsed.ok) {
         onImportDatabase(parsed.data);
-        setProfile(parsed.data.profile);
         setSettings(parsed.data.settings);
         setImportStatus({ ok: true, text: 'Резервная копия успешно загружена!' });
       } else {
@@ -292,34 +471,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     reader.readAsText(file);
   };
 
-  const handleSendTestTelegram = async () => {
-    setSendingTg(true);
-    setTelegramStatus(null);
-    const res = await sendCareTelegramAlert({
-      botToken: settings.care.telegram_bot_token,
-      chatId: settings.care.telegram_chat_id,
-      text: `Аптечка (Режим заботы): тестовое сообщение от ${profile.name || 'пользователя'}. Оповещения о пропущенных приёмах подключены.`,
-      apiBaseUrl: settings.api_base_url,
-    });
-    setSendingTg(false);
-    if (res.ok) {
-      setTelegramStatus('Тестовое оповещение успешно отправлено близкому в Telegram.');
-    } else {
-      setTelegramStatus(res.error || 'Не удалось отправить сообщение в Telegram.');
-    }
-  };
+  const activeCoursesCount = db.courses.filter((c) => c.is_active).length;
+  const pharmacyCount = db.medications.filter((m) => m.in_pharmacy !== false).length;
+  const statusSummaryText = `Aptechka${activeMember.name ? ` (${activeMember.name})` : ''}: активных курсов — ${activeCoursesCount}, средств в домашней аптечке — ${pharmacyCount}.`;
+  const messengerLinks = buildMessengerLinks(settings.care.contact_phone, statusSummaryText);
 
   const handleShareStatus = async () => {
-    const activeCoursesCount = db.courses.filter(
-      (c) => c.is_active && (!c.member_id || c.member_id === activeMember.id),
-    ).length;
-    const text = `Аптечка (${activeMember.name}): активных курсов — ${activeCoursesCount}, препаратов в домашней аптечке — ${db.medications.length}.`;
     try {
       if (navigator.share) {
-        await navigator.share({ title: 'Статус приёма лекарств', text });
+        await navigator.share({ title: 'Статус приёма Aptechka', text: statusSummaryText });
       } else {
-        await navigator.clipboard.writeText(text);
-        setTelegramStatus('Сводка статуса скопирована — вставьте её в любой мессенджер.');
+        await navigator.clipboard.writeText(statusSummaryText);
+        setContactStatus('Сводка статуса скопирована — можете вставить её в любой мессенджер.');
       }
     } catch {
       // cancelled
@@ -337,28 +500,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-soft)]">
           <div>
             <h2 id="settings-title" className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
-              Настройки, темы и семья
+              Настройки
             </h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              Данные и сжатые фото хранятся локально в IndexedDB на вашем устройстве.
+              Оформление, голос, контакты помощи и резервные копии. Личные данные меняются во вкладке «Здоровье».
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть настройки"
-            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] flex items-center justify-center"
+            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] flex items-center justify-center shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* 1. Theme Mode & 6 World Visual Design Styles */}
+        {/* 1. Appearance: Theme Mode, Large Font & 6 World Visual Design Styles */}
         <section className="space-y-3">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <Palette className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Оформление, шрифт и ночной режим (6 стилей)
+              Оформление, шрифт и ночной режим
             </h3>
           </div>
 
@@ -391,6 +554,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
+            <div>
+              <p className="font-semibold text-sm text-[var(--text-primary)]">Крупный шрифт</p>
+              <p className="text-xs text-[var(--text-secondary)]">Увеличенный текст и высокие кнопки на всех экранах</p>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.senior_mode}
+              onChange={(e) => applySettingLive({ senior_mode: e.target.checked })}
+              className="w-5 h-5 accent-[var(--accent)]"
+            />
+          </label>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {STYLE_OPTIONS.map((st) => {
               const active = settings.theme_style === st.id;
@@ -422,7 +598,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {active && <Check className="w-5 h-5 text-[var(--accent-text)] shrink-0" />}
                   </div>
 
-                  {/* Mini structural block & palette preview */}
                   <div className="flex items-center gap-1.5 pt-0.5">
                     {st.swatches.map((hex, i) => (
                       <span
@@ -444,352 +619,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 2. Family Care Multi-Profile (up to 20 members) */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[var(--accent-text)]">
-              <Users className="w-5 h-5" />
-              <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-                Члены семьи ({db.family_members.length} из 20)
-              </h3>
-            </div>
-            {db.family_members.length < 20 && (
-              <button
-                type="button"
-                onClick={() => setShowAddMember((v) => !v)}
-                className="min-h-[38px] px-3 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Добавить близкого</span>
-              </button>
-            )}
-          </div>
-
-          <p className="text-xs text-[var(--text-secondary)]">
-            Укажите телефон каждого близкого для быстрого набора и выберите, какие ваши данные он может просматривать. Чужая медкарта видна только если близкий открыл к ней доступ.
-          </p>
-
-          <div className="space-y-3">
-            {db.family_members.map((m) => {
-              const isCurrent = m.id === activeMember.id;
-              const isSelf = m.relation === 'self';
-              return (
-                <div
-                  key={m.id}
-                  className={`p-3.5 rounded-2xl border space-y-3 ${
-                    isCurrent
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
-                      : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectMember(m.id);
-                        setProfile({
-                          name: m.name,
-                          birth_year: m.birth_year,
-                          chronic_conditions: m.chronic_conditions,
-                          allergies: m.allergies,
-                        });
-                      }}
-                      className="flex items-center gap-3 text-left flex-1 min-w-0"
-                    >
-                      <span
-                        className="w-9 h-9 rounded-xl text-white font-display font-bold text-xs flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: m.avatar_color }}
-                      >
-                        {m.name.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                          {m.name} {isCurrent ? '(выбран)' : ''}
-                        </p>
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          {RELATION_LABELS[m.relation]}
-                          {m.birth_year ? ` · ${m.birth_year} г.р.` : ''}
-                        </p>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {!isSelf && m.phone && (
-                        <a
-                          href={cleanTelHref(m.phone)}
-                          aria-label={`Набрать номер ${m.name}`}
-                          className="min-h-[36px] px-2.5 rounded-xl bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <PhoneCall className="w-3.5 h-3.5" />
-                          <span>Позвонить</span>
-                        </a>
-                      )}
-                      {!isSelf && db.family_members.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteMember(m.id)}
-                          aria-label={`Удалить профиль ${m.name}`}
-                          className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-soft)] shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {!isSelf && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--border-soft)]">
-                      <div>
-                        <label
-                          htmlFor={`member-phone-${m.id}`}
-                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
-                        >
-                          Телефон для звонка
-                        </label>
-                        <input
-                          id={`member-phone-${m.id}`}
-                          type="tel"
-                          value={m.phone || ''}
-                          onChange={(e) => onUpdateMember(m.id, { phone: e.target.value })}
-                          placeholder="+7 (999) 000-00-00"
-                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-xs text-[var(--text-primary)]"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`member-my-access-${m.id}`}
-                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
-                        >
-                          Мой доступ для них
-                        </label>
-                        <select
-                          id={`member-my-access-${m.id}`}
-                          value={m.my_access_granted_to_them || 'none'}
-                          onChange={(e) =>
-                            onUpdateMember(m.id, {
-                              my_access_granted_to_them: e.target.value as MemberAccessLevel,
-                            })
-                          }
-                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
-                        >
-                          {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((lvl) => (
-                            <option key={lvl} value={lvl}>
-                              {ACCESS_LEVEL_LABELS[lvl]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor={`member-their-access-${m.id}`}
-                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
-                        >
-                          Их доступ для меня
-                        </label>
-                        <select
-                          id={`member-their-access-${m.id}`}
-                          value={m.their_access_granted_to_me || 'none'}
-                          onChange={(e) =>
-                            onUpdateMember(m.id, {
-                              their_access_granted_to_me: e.target.value as MemberAccessLevel,
-                            })
-                          }
-                          className="w-full min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
-                        >
-                          {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((lvl) => (
-                            <option key={lvl} value={lvl}>
-                              {ACCESS_LEVEL_LABELS[lvl]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {showAddMember && (
-            <form
-              onSubmit={handleCreateFamilyMember}
-              className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--accent)] p-4 space-y-3"
-            >
-              <p className="font-display font-bold text-sm text-[var(--text-primary)]">
-                Новый профиль члена семьи
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Имя (например, Мама Елена)"
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                />
-                <select
-                  value={newRelation}
-                  onChange={(e) => setNewRelation(e.target.value as MemberRelation)}
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                >
-                  {(Object.keys(RELATION_LABELS) as MemberRelation[])
-                    .filter((rel) => rel !== 'self')
-                    .map((rel) => (
-                      <option key={rel} value={rel}>
-                        {RELATION_LABELS[rel]}
-                      </option>
-                    ))}
-                </select>
-                <input
-                  type="tel"
-                  value={newPhone}
-                  onChange={(e) => setNewPhone(e.target.value)}
-                  placeholder="Телефон (+7 999 000-00-00)"
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
-                />
-                <select
-                  value={newMyAccess}
-                  onChange={(e) => setNewMyAccess(e.target.value as MemberAccessLevel)}
-                  aria-label="Мой доступ для этого члена семьи"
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                >
-                  <option value="none">Мой доступ: Не открывать</option>
-                  <option value="schedule">Мой доступ: Только мой график</option>
-                  <option value="full_card">Мой доступ: Полная медкарта</option>
-                </select>
-                <input
-                  type="number"
-                  value={newYear}
-                  onChange={(e) => setNewYear(e.target.value)}
-                  placeholder="Год рождения"
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm font-mono-num text-[var(--text-primary)]"
-                />
-                <input
-                  type="text"
-                  value={newAllergy}
-                  onChange={(e) => setNewAllergy(e.target.value)}
-                  placeholder="Аллергии (необязательно)"
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                />
-              </div>
-              <input
-                type="text"
-                value={newChronic}
-                onChange={(e) => setNewChronic(e.target.value)}
-                placeholder="Хронические особенности (необязательно)"
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-              />
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  {AVATAR_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setNewColor(hex)}
-                      aria-label={`Цвет аватара ${hex}`}
-                      className={`w-7 h-7 rounded-lg border-2 ${
-                        newColor === hex ? 'border-[var(--text-primary)] scale-110' : 'border-transparent'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </div>
-                <button
-                  type="submit"
-                  className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-semibold"
-                >
-                  Создать профиль
-                </button>
-              </div>
-            </form>
-          )}
-        </section>
-
-        {/* 3. Active Member Health Profile */}
+        {/* 2. Natural Voice & Alarms */}
         <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
           <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-            Карточка выбранного профиля: {activeMember.name}
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="prof-name" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Имя и отчество
-              </label>
-              <input
-                id="prof-name"
-                type="text"
-                value={profile.name}
-                onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-              />
-            </div>
-            <div>
-              <label htmlFor="prof-year" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Год рождения
-              </label>
-              <input
-                id="prof-year"
-                type="number"
-                value={profile.birth_year ?? ''}
-                onChange={(e) =>
-                  setProfile({
-                    ...profile,
-                    birth_year: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
-              />
-            </div>
-            <div>
-              <label htmlFor="prof-chronic" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Хронические особенности
-              </label>
-              <input
-                id="prof-chronic"
-                type="text"
-                value={profile.chronic_conditions}
-                onChange={(e) => setProfile({ ...profile, chronic_conditions: e.target.value })}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-              />
-            </div>
-            <div>
-              <label htmlFor="prof-allergy" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Аллергии и непереносимость
-              </label>
-              <input
-                id="prof-allergy"
-                type="text"
-                value={profile.allergies}
-                onChange={(e) => setProfile({ ...profile, allergies: e.target.value })}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* 4. Accessibility, Natural Voice & Alarms */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-          <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-            Голос, шрифт и напоминания
+            Голос, напоминания и запасы
           </h3>
           <div className="space-y-2.5">
             <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
               <div>
-                <p className="font-semibold text-sm text-[var(--text-primary)]">Крупный режим (Senior Mode)</p>
-                <p className="text-xs text-[var(--text-secondary)]">Увеличенный шрифт и высокие кнопки</p>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.senior_mode}
-                onChange={(e) => applySettingLive({ senior_mode: e.target.checked })}
-                className="w-5 h-5 accent-[var(--accent)]"
-              />
-            </label>
-
-            <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
-              <div>
                 <p className="font-semibold text-sm text-[var(--text-primary)]">Голосовая озвучка напоминаний</p>
-                <p className="text-xs text-[var(--text-secondary)]">Зачитывает вслух название, цвет и форму таблетки</p>
+                <p className="text-xs text-[var(--text-secondary)]">Зачитывает вслух название, цвет и форму средства</p>
               </div>
               <input
                 type="checkbox"
@@ -800,23 +639,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
 
             <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-sm text-[var(--text-primary)]">
-                    Выбор естественного голоса озвучки (5 голосов)
-                  </p>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Нажмите на голос, чтобы выбрать его, или прослушайте живой пример.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleTestVoice(settings.voice_preset)}
-                  className="app-btn min-h-[38px] px-3.5 bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>Прослушать выбранный</span>
-                </button>
+              <div>
+                <p className="font-semibold text-sm text-[var(--text-primary)]">
+                  Выбор голоса озвучки (5 голосов)
+                </p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Нажмите на голос, чтобы выбрать его, или кнопку «Проба» справа для прослушивания.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -830,7 +659,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
                   }`}
                 >
-                  Естественный ИИ-голос (онлайн + офлайн-резерв)
+                  Естественный голос (онлайн + офлайн-резерв)
                 </button>
                 <button
                   type="button"
@@ -846,7 +675,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {/* 5 Natural Russian Voice Personas */}
               <div className="space-y-2" role="radiogroup" aria-label="Голос диктора">
                 {VOICE_PRESETS.map((voice) => {
                   const selected = (settings.voice_preset || 'kore_warm') === voice.id;
@@ -917,7 +745,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 })}
               </div>
 
-              {/* Speech Rate Selector */}
               <div className="space-y-1.5 pt-1">
                 <p className="text-xs font-semibold text-[var(--text-secondary)]">Темп речи:</p>
                 <div className="grid grid-cols-3 gap-2">
@@ -942,7 +769,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Local Offline Voice Cache */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-soft)] text-xs text-[var(--text-secondary)]">
                 <span className="inline-flex items-center gap-1.5">
                   <Database className="w-3.5 h-3.5 text-[var(--accent-text)]" />
@@ -962,20 +788,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
-            <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] cursor-pointer">
-              <div>
-                <p className="font-semibold text-sm text-[var(--text-primary)]">Полноэкранный будильник</p>
-                <p className="text-xs text-[var(--text-secondary)]">Точные нативные уведомления Android и усиленный сигнал</p>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.fullscreen_alarm_override}
-                onChange={(e) =>
-                  setSettings({ ...settings, fullscreen_alarm_override: e.target.checked })
-                }
-                className="w-5 h-5 accent-[var(--accent)]"
-              />
-            </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -1012,60 +824,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 5. Care Mode & Emergency Medical Service */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
+        {/* 3. Emergency Number & Trusted Contact (Symmetric 2x2 Grid + Automatic Messengers by Phone) */}
+        <section className="space-y-3.5 pt-2 border-t border-[var(--border-soft)]">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <HeartHandshake className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Экстренная медслужба и связь с близким
+              Контакты для быстрого вызова и оповещений
             </h3>
           </div>
+          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+            Экстренный номер определяется автоматически по стране (IP
+            {detectedEmergency?.countryName && detectedEmergency.countryName !== 'Международный'
+              ? `: ${detectedEmergency.countryName} — ${detectedEmergency.emergencyNumber}`
+              : ': 112'}
+            ). Укажите телефон близкого — Telegram, WhatsApp и Viber подключатся по нему автоматически.
+          </p>
 
-          <div className="p-3.5 rounded-2xl bg-[var(--danger-soft)] border border-[var(--danger-border)] space-y-2.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
-              <div>
-                <label htmlFor="emergency-phone" className="block text-xs font-bold text-[var(--danger-text)] mb-1">
-                  Номер скорой медицинской помощи
-                </label>
-                <input
-                  id="emergency-phone"
-                  type="tel"
-                  value={settings.care.emergency_phone || '103'}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      care: { ...settings.care, emergency_phone: e.target.value },
-                    })
-                  }
-                  placeholder="103"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger-border)] font-mono-num font-bold text-[var(--text-primary)]"
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={cleanTelHref(settings.care.emergency_phone || '103')}
-                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-[var(--danger)] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
-                >
-                  <ShieldAlert className="w-4 h-4" />
-                  <span>Набрать {settings.care.emergency_phone || '103'}</span>
-                </a>
-                <a
-                  href="tel:112"
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--danger-border)] text-[var(--danger-text)] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
-                >
-                  <PhoneCall className="w-4 h-4" />
-                  <span>112</span>
-                </a>
-              </div>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Нажатие подставляет номер прямо в набор телефона — вам останется лишь нажать «Позвонить».
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="care-name" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="flex flex-col">
+              <label htmlFor="care-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                 Имя близкого человека
               </label>
               <input
@@ -1078,12 +855,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     care: { ...settings.care, contact_name: e.target.value },
                   })
                 }
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                placeholder="Например: Елена (дочь)"
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
               />
             </div>
-            <div>
-              <label htmlFor="care-phone" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Телефон для быстрого звонка
+
+            <div className="flex flex-col">
+              <label htmlFor="care-phone" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                Телефон близкого
               </label>
               <input
                 id="care-phone"
@@ -1095,179 +874,537 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     care: { ...settings.care, contact_phone: e.target.value },
                   })
                 }
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
+                placeholder="+7 (999) 000-00-00"
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
               />
             </div>
-            <div>
-              <label htmlFor="tg-token" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Telegram Bot Token (необязательно)
+
+            <div className="flex flex-col">
+              <label htmlFor="emergency-phone" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                Экстренный номер (пусто = авто по IP)
               </label>
               <input
-                id="tg-token"
-                type="password"
-                value={settings.care.telegram_bot_token}
+                id="emergency-phone"
+                type="tel"
+                value={settings.care.emergency_phone || ''}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    care: { ...settings.care, telegram_bot_token: e.target.value },
+                    care: { ...settings.care, emergency_phone: e.target.value },
                   })
                 }
-                placeholder="Для авто-оповещения при пропуске"
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                placeholder={`Авто (${detectedEmergency?.emergencyNumber || '112'})`}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num font-bold text-sm text-[var(--text-primary)]"
               />
             </div>
-            <div>
-              <label htmlFor="tg-chat" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Telegram Chat ID родственника
-              </label>
-              <input
-                id="tg-chat"
-                type="text"
-                value={settings.care.telegram_chat_id}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    care: { ...settings.care, telegram_chat_id: e.target.value },
-                  })
-                }
-                placeholder="Например: 123456789"
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
-              />
+
+            <div className="flex flex-col">
+              <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                Основной мессенджер по номеру
+              </span>
+              <div
+                className="grid grid-cols-3 gap-1.5 min-h-[46px] p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]"
+                role="radiogroup"
+                aria-label="Основной мессенджер"
+              >
+                {(
+                  [
+                    { id: 'telegram', label: 'Telegram' },
+                    { id: 'whatsapp', label: 'WhatsApp' },
+                    { id: 'viber', label: 'Viber' },
+                  ] as Array<{ id: PreferredMessenger; label: string }>
+                ).map((item) => {
+                  const selected = (settings.care.preferred_messenger || 'whatsapp') === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() =>
+                        setSettings({
+                          ...settings,
+                          care: { ...settings.care, preferred_messenger: item.id },
+                        })
+                      }
+                      className={`rounded-lg text-xs font-bold transition-colors ${
+                        selected
+                          ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
+          {messengerLinks.isValid ? (
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <MessageCircle className="w-4 h-4 text-[var(--accent-text)]" />
+                  <span>Авто-мессенджеры для номера {messengerLinks.formattedIntl}</span>
+                </span>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Нажмите, чтобы сразу написать
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <a
+                  href={messengerLinks.telegramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-3 rounded-xl bg-[#229ED9]/12 hover:bg-[#229ED9]/20 border border-[#229ED9]/35 text-[#0E74A6] dark:text-[#7DD3FC] text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span>Telegram</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+                <a
+                  href={messengerLinks.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-3 rounded-xl bg-[#25D366]/14 hover:bg-[#25D366]/22 border border-[#25D366]/40 text-[#15803D] dark:text-[#86EFAC] text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span>WhatsApp</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+                <a
+                  href={messengerLinks.viberUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-3 rounded-xl bg-[#7360F2]/14 hover:bg-[#7360F2]/22 border border-[#7360F2]/35 text-[#5B46E8] dark:text-[#C4B5FD] text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span>Viber</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </a>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--text-secondary)]">
+              Введите телефон близкого выше, чтобы появились быстрые кнопки Telegram, WhatsApp и Viber.
+            </p>
+          )}
+
           <div className="flex flex-wrap gap-2.5">
-            {settings.care.contact_phone && (
+            {messengerLinks.isValid ? (
               <a
-                href={cleanTelHref(settings.care.contact_phone)}
-                className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)] text-sm font-semibold inline-flex items-center gap-2"
+                href={getPreferredMessengerUrl(
+                  settings.care.contact_phone,
+                  settings.care.preferred_messenger || 'whatsapp',
+                  statusSummaryText,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-[var(--accent-text)] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
               >
-                <PhoneCall className="w-4 h-4" />
-                <span>Позвонить близкому</span>
+                <Share2 className="w-4 h-4" />
+                <span>
+                  Отправить сводку в{' '}
+                  {(settings.care.preferred_messenger || 'whatsapp') === 'telegram'
+                    ? 'Telegram'
+                    : (settings.care.preferred_messenger || 'whatsapp') === 'viber'
+                      ? 'Viber'
+                      : 'WhatsApp'}
+                </span>
               </a>
-            )}
-            <button
-              type="button"
-              onClick={handleShareStatus}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)] text-sm font-semibold inline-flex items-center gap-2"
-            >
-              <Share2 className="w-4 h-4" />
-              <span>Отправить сводку в мессенджер</span>
-            </button>
-            {settings.care.telegram_bot_token && settings.care.telegram_chat_id && (
+            ) : (
               <button
                 type="button"
-                disabled={sendingTg}
-                onClick={handleSendTestTelegram}
-                className="min-h-[44px] px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-sm font-semibold inline-flex items-center gap-2"
+                onClick={handleShareStatus}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)] text-sm font-semibold inline-flex items-center gap-2"
               >
-                {sendingTg ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                <span>Тест в Telegram</span>
+                <Share2 className="w-4 h-4" />
+                <span>Скопировать сводку статуса</span>
               </button>
             )}
           </div>
-          {telegramStatus && <p className="text-sm text-[var(--accent-text)] font-medium">{telegramStatus}</p>}
+          {contactStatus && <p className="text-sm text-[var(--accent-text)] font-medium">{contactStatus}</p>}
         </section>
 
-        {/* 6. JSON Backup Export / Import */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-          <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-            Экспорт и импорт аптечки (JSON)
-          </h3>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Родственник может настроить курсы на своём телефоне, выгрузить один файл JSON и переслать его для быстрой загрузки.
+        {/* 4. Granular Relative Access Sharing (Relatives who also use Aptechka) */}
+        <section className="space-y-4 pt-2 border-t border-[var(--border-soft)]">
+          <div className="flex items-center gap-2 text-[var(--accent-text)]">
+            <Users className="w-5 h-5" />
+            <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
+              Доступ для близких (у кого есть Aptechka)
+            </h3>
+          </div>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+            Добавьте родственников и задайте точные права на каждый раздел: скрыть, только просмотр или просмотр + редактирование. Они увидят ваш профиль по коду доступа.
           </p>
-          <div className="flex flex-wrap gap-2.5">
+
+          {/* Add new relative form */}
+          <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label htmlFor="rel-share-name" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Имя родственника
+                </label>
+                <input
+                  id="rel-share-name"
+                  type="text"
+                  value={relName}
+                  onChange={(e) => setRelName(e.target.value)}
+                  placeholder="Например: Елена"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="rel-share-relation" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Кто это
+                </label>
+                <input
+                  id="rel-share-relation"
+                  type="text"
+                  value={relRelation}
+                  onChange={(e) => setRelRelation(e.target.value)}
+                  placeholder="Дочь / Сын / Супруг"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="rel-share-phone" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Телефон (необязательно)
+                </label>
+                <input
+                  id="rel-share-phone"
+                  type="tel"
+                  value={relPhone}
+                  onChange={(e) => setRelPhone(e.target.value)}
+                  placeholder="+7 (999) 000-00-00"
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                Уровень доступа по разделам:
+              </p>
+              <div className="space-y-1.5">
+                {SECTION_SHARE_META.map((sec) => (
+                  <div
+                    key={sec.key}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">{sec.label}</p>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{sec.hint}</p>
+                    </div>
+                    <div className="inline-flex gap-1">
+                      {(['none', 'view', 'edit'] as SectionAccessLevel[]).map((lvl) => {
+                        const active = relPerms[sec.key] === lvl;
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setRelPerms((p) => ({ ...p, [sec.key]: lvl }))}
+                            className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                                : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-soft)]'
+                            }`}
+                          >
+                            {ACCESS_LEVEL_LABELS[lvl]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={handleExportJson}
-              className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2"
+              onClick={handleAddRelativeShare}
+              className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
             >
-              <Download className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Скачать резервную копию (JSON)</span>
+              <UserPlus className="w-4 h-4" />
+              <span>Добавить родственника и создать код доступа</span>
             </button>
-            <label className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 cursor-pointer">
+          </div>
+
+          {shareFeedback && (
+            <p role="status" className="text-xs sm:text-sm font-semibold text-[var(--accent-text)]">
+              {shareFeedback}
+            </p>
+          )}
+
+          {/* Active shared relatives list */}
+          {shares.length > 0 && (
+            <div className="space-y-3">
+              {shares.map((grant) => (
+                <div
+                  key={grant.id}
+                  className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-[var(--text-primary)]">
+                        {grant.name}{' '}
+                        <span className="font-normal text-xs text-[var(--text-secondary)]">
+                          · {grant.relation}
+                          {grant.phone ? ` · ${grant.phone}` : ''}
+                        </span>
+                      </p>
+                      <p className="font-mono-num text-xs font-bold text-[var(--accent-text)] mt-0.5">
+                        Код доступа: {grant.invite_code}
+                        {syncingShareId === grant.id ? ' (синхронизация...)' : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyInviteCode(grant)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                        <span>Копировать</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenByCode(grant.invite_code)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Проверить вид</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteGrant(grant.id)}
+                        aria-label={`Удалить доступ для ${grant.name}`}
+                        className="w-9 h-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--danger-text)] flex items-center justify-center"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {SECTION_SHARE_META.map((sec) => (
+                      <div
+                        key={sec.key}
+                        className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
+                      >
+                        <span className="text-xs font-semibold text-[var(--text-primary)]">{sec.label}</span>
+                        <div className="inline-flex gap-1">
+                          {(['none', 'view', 'edit'] as SectionAccessLevel[]).map((lvl) => {
+                            const active = grant.permissions[sec.key] === lvl;
+                            return (
+                              <button
+                                key={lvl}
+                                type="button"
+                                onClick={() => handleChangeGrantPerm(grant.id, sec.key, lvl)}
+                                className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                                  active
+                                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-soft)]'
+                                }`}
+                              >
+                                {ACCESS_LEVEL_LABELS[lvl]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Join another relative's profile by code */}
+          <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2">
+            <label htmlFor="join-relative-code" className="block text-xs font-semibold text-[var(--text-primary)]">
+              Открыть профиль родственника по коду доступа
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="join-relative-code"
+                type="text"
+                value={joinCodeInput}
+                onChange={(e) => setJoinCodeInput(e.target.value)}
+                placeholder="Например: APT-7K4M-9P2Q"
+                className="flex-1 min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm uppercase text-[var(--text-primary)]"
+              />
+              <button
+                type="button"
+                disabled={joiningCode}
+                onClick={() => handleOpenByCode()}
+                className="min-h-[42px] px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+              >
+                {joiningCode ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
+                <span>Открыть профиль</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 5. Automatic Safe-Folder Filesystem Backup */}
+        <section className="space-y-3.5 pt-2 border-t border-[var(--border-soft)]">
+          <div className="flex items-center gap-2 text-[var(--accent-text)]">
+            <ShieldCheck className="w-5 h-5" />
+            <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
+              Автобэкап в безопасную папку
+            </h3>
+          </div>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+            Аптечка, курсы и профиль сохраняются автоматически в отдельную защищённую папку файловой системы (не в «Загрузки»). Вы всегда можете открыть папку или восстановить любую копию.
+          </p>
+
+          <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                Защищённая папка хранения:
+              </span>
+              {backupInfo?.savedAt && (
+                <span className="text-xs font-medium text-[var(--accent-text)]">
+                  Обновлено: {new Date(backupInfo.savedAt).toLocaleString('ru-RU', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}{' '}
+                  · {formatBackupBytes(backupInfo.sizeBytes)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]">
+              <code className="text-xs font-mono-num text-[var(--text-primary)] truncate">
+                {backupInfo?.folderPath || '~/.aptechka-backups'}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyBackupPath}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                <span>Копировать путь</span>
+              </button>
+            </div>
+
+            {chosenLocalFolder && (
+              <p className="text-xs font-medium text-[var(--accent-text)]">
+                Дополнительная папка на ПК: {chosenLocalFolder}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={handleOpenBackupFolder}
+              className="min-h-[46px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              {backupBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FolderOpen className="w-4 h-4" />
+              )}
+              <span>Открыть папку бэкапов</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={handleSaveBackupNow}
+              className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <RefreshCw className="w-4 h-4 text-[var(--accent-text)]" />
+              <span>Сохранить копию сейчас</span>
+            </button>
+
+            {isLocalFolderPickerSupported() && (
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={handlePickLocalFolder}
+                className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <FolderOpen className="w-4 h-4 text-[var(--accent-text)]" />
+                <span>Выбрать папку на ПК</span>
+              </button>
+            )}
+
+            <label className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
               <Upload className="w-4 h-4 text-[var(--accent-text)]" />
               <span>Загрузить из JSON</span>
               <input type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
             </label>
           </div>
+
+          {backupFolderOpen && (
+            <div
+              data-testid="backup-folder-explorer"
+              className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--accent-border)] space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[var(--text-primary)]">
+                  Файлы в защищённой папке ({backupInfo?.files?.length || 0})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setBackupFolderOpen(false)}
+                  className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  Скрыть список
+                </button>
+              </div>
+
+              {backupInfo?.files && backupInfo.files.length > 0 ? (
+                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                  {backupInfo.files.map((entry) => (
+                    <div
+                      key={entry.name}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-mono-num font-bold text-[var(--text-primary)] truncate">
+                          {entry.name}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-secondary)]">
+                          {new Date(entry.modifiedAt).toLocaleString('ru-RU')} · {formatBackupBytes(entry.sizeBytes)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={restoringFileName === entry.name}
+                        onClick={() => handleRestoreFromBackupFile(entry)}
+                        className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        {restoringFileName === entry.name ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Восстановить</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Файлы ещё не созданы — нажмите «Сохранить копию сейчас».
+                </p>
+              )}
+            </div>
+          )}
+
           {importStatus && (
-            <p className={`text-sm font-medium ${importStatus.ok ? 'text-[var(--accent-text)]' : 'text-[var(--danger-text)]'}`}>
+            <p
+              role="status"
+              className={`text-sm font-medium ${importStatus.ok ? 'text-[var(--accent-text)]' : 'text-[var(--danger-text)]'}`}
+            >
               {importStatus.text}
             </p>
-          )}
-        </section>
-
-        {/* 7. Seamless Android APK Update Checker */}
-        <section className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Обновление приложения
-            </h3>
-            <span className="text-xs font-mono-num font-semibold px-2.5 py-1 rounded-lg bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-secondary)]">
-              Версия {appVersionInfo.version}
-            </span>
-          </div>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Сборки APK подписываются постоянным ключом — новые версии устанавливаются прямо поверх старой без удаления приложения и с сохранением всех данных.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              value={githubRepoInput}
-              onChange={(e) => setGithubRepoInput(e.target.value)}
-              placeholder="GitHub-репозиторий (например, user/aptechka)"
-              aria-label="Адрес GitHub-репозитория для проверки обновлений"
-              className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-            />
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={handleCheckAppUpdate}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-            >
-              {checkingUpdate ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)]" />
-              ) : (
-                <RefreshCw className="w-4 h-4 text-[var(--accent-text)]" />
-              )}
-              <span>Проверить обновления</span>
-            </button>
-          </div>
-          {updateResult && (
-            <div
-              className={`rounded-xl p-3 border text-sm space-y-2.5 ${
-                updateResult.status === 'update_available'
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--text-primary)]'
-                  : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-              }`}
-            >
-              <p className="font-medium">{updateResult.message}</p>
-              <div className="flex flex-wrap gap-2">
-                {updateResult.status === 'update_available' && updateResult.downloadUrl && (
-                  <a
-                    href={updateResult.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Скачать и обновить до {updateResult.latestVersion}</span>
-                  </a>
-                )}
-                {updateResult.releaseUrl && (
-                  <a
-                    href={updateResult.releaseUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-primary)] text-xs font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <span>Открыть страницу релизов</span>
-                  </a>
-                )}
-              </div>
-            </div>
           )}
         </section>
 

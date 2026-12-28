@@ -38,12 +38,25 @@ export function parseTodayVoiceCommand(
 
   // 2. Check taking medication intent ("выпил", "принял", "отметь")
   if (/(выпил|принял|отмет|попил|съел|выпила|приняла)/i.test(lower)) {
-    // Try matching a specific medication name from today's schedule first
+    // Try matching a specific medication or natural remedy name from today's schedule first
+    const normalizedSpoken = lower.replace(/ё/g, 'е');
     for (const dose of todaySchedule) {
-      const medLower = dose.medication.name.toLowerCase();
-      const firstWord = medLower.split(/\s+/)[0];
-      const stem = firstWord.length >= 5 ? firstWord.slice(0, -1) : firstWord;
-      if (stem.length >= 4 && lower.includes(stem)) {
+      const medWords = dose.medication.name
+        .toLowerCase()
+        .replace(/ё/g, 'е')
+        .replace(/[().,]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !['отвар', 'настой', 'чай', 'капли', 'масло'].includes(w));
+
+      const matchedWord = medWords.some((word) => {
+        if (word === 'льна' || word === 'лен') {
+          return /(лен|льн)/.test(normalizedSpoken);
+        }
+        const stem = word.length >= 5 ? word.slice(0, -1) : word;
+        return stem.length >= 3 && normalizedSpoken.includes(stem);
+      });
+
+      if (matchedWord) {
         return {
           kind: 'take_medication',
           medicationName: dose.medication.name,

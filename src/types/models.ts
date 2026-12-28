@@ -10,7 +10,12 @@ export type PillFormType =
   | 'inhaler'
   | 'sachet'
   | 'ampoule'
-  | 'patch';
+  | 'patch'
+  | 'herbs'
+  | 'infusion'
+  | 'food_remedy';
+
+export type RemedyCategory = 'medication' | 'natural_remedy';
 
 export type MealRelation = 'before_meal' | 'with_meal' | 'after_meal' | 'anytime';
 
@@ -38,6 +43,82 @@ export type VoicePresetId =
   | 'puck_friendly'
   | 'charon_calm'
   | 'fenrir_doctor';
+
+export type AlarmSoundId =
+  | 'gentle_bell'
+  | 'morning_chime'
+  | 'clear_pulse'
+  | 'urgent_classic'
+  | 'voice_only';
+
+export type AlarmScreenTheme =
+  | 'calm'
+  | 'high_contrast'
+  | 'night_dark'
+  | 'warm_sunrise';
+
+export type SectionAccessLevel = 'none' | 'view' | 'edit';
+
+export interface RelativeSectionPermissions {
+  schedule: SectionAccessLevel;
+  pharmacy: SectionAccessLevel;
+  courses: SectionAccessLevel;
+  health: SectionAccessLevel;
+}
+
+export interface RelativeShareGrant {
+  id: string;
+  name: string;
+  relation: string;
+  phone?: string;
+  invite_code: string;
+  permissions: RelativeSectionPermissions;
+  created_at: string;
+  last_synced_at?: string;
+}
+
+export interface SharedProfileSnapshot {
+  invite_code: string;
+  owner_name: string;
+  owner_phone?: string;
+  relative_name: string;
+  permissions: RelativeSectionPermissions;
+  updated_at: string;
+  profile?: {
+    name: string;
+    birth_year: number | null;
+    sex?: ProfileSex;
+    blood_type?: string;
+    height_cm?: number | null;
+    weight_kg?: number | null;
+    chronic_conditions: string;
+    allergies: string;
+    lifestyle_notes?: string;
+  };
+  medications?: Medication[];
+  courses?: Course[];
+  intake_logs?: IntakeLog[];
+  health_diary?: HealthDiaryEntry[];
+  medical_conditions?: MedicalCondition[];
+}
+
+export interface MedicationLookupResult {
+  name: string;
+  inn: string;
+  category: RemedyCategory;
+  form_type: PillFormType;
+  dosage: string;
+  dosage_options: string[];
+  unit: string;
+  default_dose_amount: number;
+  dose_text: string;
+  meal_relation: MealRelation;
+  suggested_color: string;
+  quantity_in_pack: number;
+  indications: string;
+  simple_guide: SimpleGuide;
+  source: 'ai' | 'local';
+}
 
 export type ConditionStatus = 'chronic' | 'active' | 'remission' | 'past';
 
@@ -86,20 +167,23 @@ export type MemberRelation =
 /** Access level between the user and a family member */
 export type MemberAccessLevel = 'none' | 'schedule' | 'full_card';
 
+export type ProfileSex = '' | 'female' | 'male';
+
 export interface FamilyMember {
   id: string;
   name: string;
   relation: MemberRelation;
   birth_year: number | null;
+  sex?: ProfileSex;
   blood_type?: string;
   height_cm?: number | null;
   weight_kg?: number | null;
   chronic_conditions: string;
   allergies: string;
+  lifestyle_notes?: string;
   phone?: string;
-  /** What access I grant to this family member to view MY data */
+  /** Legacy fields kept optional for backward-compatible JSON import */
   my_access_granted_to_them?: MemberAccessLevel;
-  /** What access this family member granted to ME to view THEIR data */
   their_access_granted_to_me?: MemberAccessLevel;
   avatar_color: string;
   created_at: string;
@@ -127,8 +211,13 @@ export interface Medication {
   expiry_date: string; // YYYY-MM-DD
   barcode?: string;
   photo_path?: string;
+  photo_source?: 'user' | 'internet' | 'ai_generated' | 'catalog';
   indications: string;
   simple_guide: SimpleGuide;
+  category?: RemedyCategory;
+  /** False for schedule-only daily habits/drinks/remedies (e.g. tea with honey) that should not clutter Home Pharmacy inventory */
+  in_pharmacy?: boolean;
+  preparation_note?: string;
   storage_notes?: string;
   owner_member_id?: string; // undefined = shared household pharmacy
   created_at: string;
@@ -198,18 +287,24 @@ export interface ChatMessage {
 export interface UserProfile {
   name: string;
   birth_year: number | null;
+  sex?: ProfileSex;
   chronic_conditions: string;
   allergies: string;
+  lifestyle_notes?: string;
 }
+
+export type PreferredMessenger = 'telegram' | 'whatsapp' | 'viber';
 
 export interface CareSettings {
   contact_name: string;
   contact_phone: string;
   emergency_phone?: string;
+  preferred_messenger?: PreferredMessenger;
   auto_alert_enabled: boolean;
   missed_minutes_threshold: number;
-  telegram_bot_token: string;
-  telegram_chat_id: string;
+  /** Legacy fields kept optional only for old JSON backup compatibility */
+  telegram_bot_token?: string;
+  telegram_chat_id?: string;
 }
 
 export interface AppSettings {
@@ -221,6 +316,10 @@ export interface AppSettings {
   speech_rate: number; // 0.85 | 1.0 | 1.15
   voice_readout: boolean;
   fullscreen_alarm_override: boolean;
+  alarm_sound: AlarmSoundId;
+  alarm_voice_enabled?: boolean;
+  alarm_theme: AlarmScreenTheme;
+  alarm_notifications_enabled: boolean;
   low_stock_threshold: number;
   expiry_warning_days: number;
   demo_mode: boolean;
@@ -267,8 +366,8 @@ export interface PrescriptionScanResult {
 
 export interface SafetyAlert {
   id: string;
-  severity: 'critical' | 'warning';
-  category: 'inn_duplicate' | 'interaction' | 'food_alcohol' | 'emergency';
+  severity: 'critical' | 'warning' | 'info';
+  category: 'inn_duplicate' | 'interaction' | 'food_alcohol' | 'schedule_advice' | 'emergency';
   title: string;
   description: string;
   medications?: string[];
@@ -288,6 +387,7 @@ export interface AptetchkaDatabase {
   medical_conditions: MedicalCondition[];
   health_diary: HealthDiaryEntry[];
   chat_messages: ChatMessage[];
+  relative_shares?: RelativeShareGrant[];
 }
 
 export interface ScheduledDoseItem {

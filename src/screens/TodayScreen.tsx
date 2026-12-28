@@ -6,8 +6,8 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Eye,
-  Lock,
+  Leaf,
+  Lightbulb,
   Mic,
   MicOff,
   Moon,
@@ -19,7 +19,6 @@ import {
   Sun,
   Sunrise,
   Sunset,
-  UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -28,17 +27,12 @@ import type {
   DayPeriod,
   FamilyMember,
   HealthDiaryEntry,
-  MemberAccessLevel,
   SafetyAlert,
   ScheduledDoseItem,
 } from '../types/models';
 import { PillAvatar } from '../components/PillAvatar';
 import { ProgressRing } from '../components/ProgressRing';
-import {
-  ACCESS_LEVEL_LABELS,
-  cleanTelHref,
-  FamilySwitcher,
-} from '../components/FamilySwitcher';
+import { cleanTelHref } from '../utils/phoneUtils';
 import {
   buildDailySchedule,
   formatRussianDate,
@@ -55,23 +49,21 @@ import {
 } from '../utils/voiceUtils';
 import { evaluateDailyLimit } from '../utils/dailyLimitEngine';
 import { parseTodayVoiceCommand } from '../utils/voiceCommandParser';
+import { buildDoseCareTips } from '../utils/doseTips';
+import type { EmergencyCountryInfo } from '../utils/emergencyGeo';
 
 interface TodayScreenProps {
   db: AptetchkaDatabase;
   activeMember: FamilyMember;
   safetyAlerts: SafetyAlert[];
+  emergencyInfo: EmergencyCountryInfo;
   onTakeDose: (dose: ScheduledDoseItem) => void;
   onTakePeriod: (doses: ScheduledDoseItem[]) => void;
   onSnoozeDose: (dose: ScheduledDoseItem) => void;
   onRecordPrnIntake: (medicationId: string) => void;
   onAddDiaryEntry: (entry: Omit<HealthDiaryEntry, 'id'>) => void;
-  onUpdateMember: (memberId: string, patch: Partial<FamilyMember>) => void;
-  onToggleSeniorMode: () => void;
-  onToggleThemeMode: () => void;
-  onSelectMember: (memberId: string) => void;
-  onOpenFamilyManager: () => void;
-  onTestAlarm: (dose: ScheduledDoseItem) => void;
-  onGoToRecipes: () => void;
+  onOpenAlarmSettings: () => void;
+  onOpenQuickAdd: () => void;
 }
 
 const PERIOD_ORDER: DayPeriod[] = ['morning', 'day', 'evening', 'night'];
@@ -132,18 +124,14 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   db,
   activeMember,
   safetyAlerts,
+  emergencyInfo,
   onTakeDose,
   onTakePeriod,
   onSnoozeDose,
   onRecordPrnIntake,
   onAddDiaryEntry,
-  onUpdateMember,
-  onToggleSeniorMode,
-  onToggleThemeMode,
-  onSelectMember,
-  onOpenFamilyManager,
-  onTestAlarm,
-  onGoToRecipes,
+  onOpenAlarmSettings,
+  onOpenQuickAdd,
 }) => {
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
@@ -152,20 +140,25 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
     tone: 'ok' | 'warn';
   } | null>(null);
 
-  // Collapsible Simple Daily Limit / PRN Panel
+  // Collapsible Simple Daily Limit / PRN Panel (actual pharmacy medicines only)
+  const pharmacyMeds = useMemo(
+    () => db.medications.filter((m) => m.in_pharmacy !== false),
+    [db.medications],
+  );
   const [showPrnPanel, setShowPrnPanel] = useState(false);
+  const [showAllAdvice, setShowAllAdvice] = useState(false);
   const defaultPrnMedId = useMemo(() => {
-    const otc = db.medications.find((m) =>
+    const otc = pharmacyMeds.find((m) =>
       /парацетамол|ибупрофен|нурофен|цитрамон/i.test(`${m.name} ${m.inn}`),
     );
-    return otc?.id || db.medications[0]?.id || '';
-  }, [db.medications]);
+    return otc?.id || pharmacyMeds[0]?.id || '';
+  }, [pharmacyMeds]);
   const [prnMedId, setPrnMedId] = useState<string>('');
   const [prnTakenNotice, setPrnTakenNotice] = useState<string | null>(null);
 
   const selectedPrnMed = useMemo(
-    () => db.medications.find((m) => m.id === (prnMedId || defaultPrnMedId)) || db.medications[0] || null,
-    [db.medications, prnMedId, defaultPrnMedId],
+    () => pharmacyMeds.find((m) => m.id === (prnMedId || defaultPrnMedId)) || pharmacyMeds[0] || null,
+    [pharmacyMeds, prnMedId, defaultPrnMedId],
   );
 
   const today = useMemo(() => new Date(), []);
@@ -217,15 +210,14 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   const formattedDate = formatRussianDate(today);
   const capitalizedDate = formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1);
   const senior = db.settings.senior_mode;
-  const isDark = db.settings.theme_mode === 'dark';
   const speechOk = isSpeechRecognitionSupported();
-  const emergencyPhone = db.settings.care.emergency_phone || '103';
-
-  const canViewSchedule =
-    activeMember.relation === 'self' ||
-    activeMember.their_access_granted_to_me === 'schedule' ||
-    activeMember.their_access_granted_to_me === 'full_card';
-  const selfMember = db.family_members.find((m) => m.relation === 'self') || db.family_members[0];
+  const emergencyPhone = emergencyInfo.emergencyNumber;
+  const emergencyCountryLabel =
+    emergencyInfo.source === 'ip' && emergencyInfo.countryName && emergencyInfo.countryName !== 'Международный'
+      ? ` (${emergencyInfo.countryName})`
+      : '';
+  const careContactName = db.settings.care.contact_name?.trim() || 'Близкому';
+  const careContactPhone = db.settings.care.contact_phone?.trim() || '';
 
   const speakFeedback = (phrase: string) => {
     if (!db.settings.voice_readout) return;
@@ -379,108 +371,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
     setPrnTakenNotice(`Записан внеплановый приём: ${selectedPrnMed.name} (${selectedPrnMed.dosage}).`);
   };
 
-  if (!canViewSchedule) {
-    const myAccess = activeMember.my_access_granted_to_them || 'none';
-    return (
-      <div className="space-y-6">
-        <FamilySwitcher
-          members={db.family_members}
-          activeMemberId={activeMember.id}
-          emergencyPhone={emergencyPhone}
-          onSelectMember={onSelectMember}
-          onOpenFamilyManager={onOpenFamilyManager}
-        />
-
-        <section
-          aria-label="Доступ к графику ограничен"
-          className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-6 sm:p-8 max-w-2xl mx-auto space-y-6"
-        >
-          <div className="flex items-start gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-[var(--warn-soft)] border border-[var(--warn-border)] text-[var(--warn-text)] flex items-center justify-center shrink-0">
-              <Lock className="w-7 h-7" />
-            </div>
-            <div className="space-y-1.5">
-              <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                График «{activeMember.name}» скрыт
-              </h1>
-              <p className="text-sm sm:text-base text-[var(--text-secondary)]">
-                Этот член семьи пока не открыл вам доступ к своему расписанию приёма лекарств. Вы можете позвонить ему или настроить, какие свои данные вы открываете ему.
-              </p>
-            </div>
-          </div>
-
-          <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
-              <UserCheck className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Ваш доступ для {activeMember.name}</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((level) => {
-                const selected = myAccess === level;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() =>
-                      onUpdateMember(activeMember.id, { my_access_granted_to_them: level })
-                    }
-                    className={`app-btn min-h-[44px] px-3 text-xs sm:text-sm font-semibold border transition-colors ${
-                      selected
-                        ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
-                    }`}
-                  >
-                    {ACCESS_LEVEL_LABELS[level]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {activeMember.phone && (
-              <a
-                href={cleanTelHref(activeMember.phone)}
-                className="app-btn senior-btn min-h-[50px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-bold inline-flex items-center gap-2"
-              >
-                <PhoneCall className="w-5 h-5" />
-                <span>Позвонить: {activeMember.phone}</span>
-              </a>
-            )}
-            <a
-              href={cleanTelHref(emergencyPhone)}
-              className="app-btn min-h-[50px] px-4 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger-text)] font-bold inline-flex items-center gap-2"
-            >
-              <ShieldAlert className="w-5 h-5" />
-              <span>Скорая {emergencyPhone}</span>
-            </a>
-            {selfMember && selfMember.id !== activeMember.id && (
-              <button
-                type="button"
-                onClick={() => onSelectMember(selfMember.id)}
-                className="app-btn min-h-[50px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold"
-              >
-                Вернуться к моему графику
-              </button>
-            )}
-          </div>
-        </section>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-5">
-      {/* Multi-member family switcher + quick dialer + emergency 103/112 */}
-      <FamilySwitcher
-        members={db.family_members}
-        activeMemberId={activeMember.id}
-        emergencyPhone={emergencyPhone}
-        onSelectMember={onSelectMember}
-        onOpenFamilyManager={onOpenFamilyManager}
-      />
-
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left summary column */}
         <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-20">
@@ -507,55 +399,64 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                     ? `Ближайший: ${nextPending.medication.name} в ${nextPending.time}`
                     : totalCount > 0
                       ? 'Отличная дисциплина сегодня.'
-                      : 'Добавьте курс лечения во вкладке «Рецепты».'}
+                      : 'Нажмите «Добавить в график приёма» ниже.'}
                 </p>
               </div>
             </div>
 
-            <div className="pt-3 border-t border-[var(--border-soft)] grid grid-cols-2 lg:grid-cols-1 gap-2.5">
-              <button
-                type="button"
-                onClick={onToggleSeniorMode}
-                className={`senior-btn app-btn w-full min-h-[46px] px-3.5 py-2.5 border text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap ${
-                  senior
-                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
-                    : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
-                }`}
-              >
-                <Eye className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
-                <span>{senior ? 'Крупный: Вкл' : 'Крупный шрифт'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleThemeMode}
-                className="senior-btn app-btn w-full min-h-[46px] px-3.5 py-2.5 border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                {isDark ? (
-                  <Sun className="w-4 h-4 text-[var(--warn-text)] shrink-0" />
-                ) : (
-                  <Moon className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
-                )}
-                <span>{isDark ? 'Светлая тема' : 'Ночной режим'}</span>
-              </button>
-
-              {nextPending && (
-                <button
-                  type="button"
-                  onClick={() => onTestAlarm(nextPending)}
-                  className="senior-btn app-btn col-span-2 lg:col-span-1 w-full min-h-[46px] px-3.5 py-2.5 border border-[var(--warn-border)] bg-[var(--warn-soft)] hover:opacity-90 text-[var(--warn-text)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+            <div className="pt-3 border-t border-[var(--border-soft)] space-y-2.5">
+              {/* 1. Quick one-tap call bar FIRST: strictly 1 IP-detected emergency button + 1 optional close contact */}
+              <div className="space-y-2" aria-label="Быстрый вызов помощи">
+                <a
+                  href={cleanTelHref(emergencyPhone)}
+                  aria-label={`Вызвать экстренную службу ${emergencyPhone}${emergencyCountryLabel}`}
+                  className="app-btn w-full min-h-[44px] px-3.5 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-xs sm:text-sm font-bold text-[var(--danger-text)] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
                 >
-                  <BellRing className="w-4 h-4 shrink-0" />
-                  <span>Проверить будильник</span>
-                </button>
-              )}
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {emergencyInfo.serviceLabel} {emergencyPhone}
+                    {emergencyCountryLabel}
+                  </span>
+                </a>
+
+                {careContactPhone && (
+                  <a
+                    href={cleanTelHref(careContactPhone)}
+                    aria-label={`Позвонить близкому: ${careContactName}`}
+                    className="app-btn w-full min-h-[44px] px-3.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-xs sm:text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <PhoneCall className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                    <span className="truncate">Позвонить: {careContactName}</span>
+                  </a>
+                )}
+              </div>
+
+              {/* 2. Add to schedule button BELOW the call buttons — opens direct Quick Add modal right on Today */}
+              <button
+                type="button"
+                onClick={onOpenQuickAdd}
+                className="senior-btn app-btn w-full min-h-[48px] px-4 py-2.5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Добавить в график приёма</span>
+              </button>
+
+              {/* 3. Alarm configuration button (replaces Test Alarm) */}
+              <button
+                type="button"
+                onClick={onOpenAlarmSettings}
+                className="senior-btn app-btn w-full min-h-[44px] px-3.5 py-2 border border-[var(--warn-border)] bg-[var(--warn-soft)] hover:opacity-90 text-[var(--warn-text)] text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <BellRing className="w-4 h-4 shrink-0" />
+                <span>Настроить будильник</span>
+              </button>
             </div>
           </section>
 
-          {/* Compact Daily Limit / PRN Panel */}
-          {db.medications.length > 0 && (
+          {/* Clear Everyday Single-Dose / Off-Schedule Safety Tracker */}
+          {pharmacyMeds.length > 0 && (
             <section
-              aria-label="Приём вне расписания и суточный лимит"
+              aria-label="Выпил вне расписания и контроль дневной нормы"
               className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3"
             >
               <button
@@ -573,10 +474,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                   </span>
                   <div className="min-w-0">
                     <h2 className="font-display font-bold text-sm sm:text-base text-[var(--text-primary)] leading-tight">
-                      Вне расписания · Суточный лимит
+                      Выпил вне расписания
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Контроль безопасной дозы за 24 часа
+                      Разовая таблетка (от боли, жара) и контроль суточной нормы
                     </p>
                   </div>
                 </div>
@@ -589,12 +490,15 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
 
               {showPrnPanel && selectedPrnMed && dailyLimitStatus && (
                 <div className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
+                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Если выпили таблетку не по графику — например, обезболивающее или от температуры — отметьте её здесь. Aptechka учтёт остаток и проверит, не превышена ли безопасная норма за 24 часа.
+                  </p>
                   <div>
                     <label
                       htmlFor="prn-med-select"
                       className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
                     >
-                      Выберите препарат из аптечки
+                      Какое лекарство выпили?
                     </label>
                     <select
                       id="prn-med-select"
@@ -605,7 +509,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                       }}
                       className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)]"
                     >
-                      {db.medications.map((m) => (
+                      {pharmacyMeds.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.name} ({m.dosage}) · ост. {m.quantity_current} {m.unit}
                         </option>
@@ -687,22 +591,66 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
           )}
 
           {safetyAlerts.length > 0 && (
-            <section className="app-card bg-[var(--warn-soft)] border-[var(--warn-border)] p-4 sm:p-5 space-y-2">
-              <div className="flex items-center justify-between gap-2 text-[var(--warn-text)]">
+            <section
+              aria-label="Забота и подсказки по вашему графику"
+              className={`app-card p-4 sm:p-5 space-y-3 border ${
+                safetyAlerts[0].severity === 'critical'
+                  ? 'bg-[var(--danger-soft)] border-[var(--danger-border)]'
+                  : safetyAlerts[0].severity === 'info'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
+                    : 'bg-[var(--warn-soft)] border-[var(--warn-border)]'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between gap-2 ${
+                  safetyAlerts[0].severity === 'critical'
+                    ? 'text-[var(--danger-text)]'
+                    : safetyAlerts[0].severity === 'info'
+                      ? 'text-[var(--accent-text)]'
+                      : 'text-[var(--warn-text)]'
+                }`}
+              >
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-5 h-5 shrink-0" />
-                  <h2 className="font-display font-bold text-base">Памятка безопасности</h2>
+                  <h2 className="font-display font-bold text-base">Забота и подсказки</h2>
                 </div>
                 {safetyAlerts.length > 1 && (
                   <span className="text-xs font-semibold tabular-nums">
-                    {safetyAlerts.length} важн.
+                    {safetyAlerts.length} замеч.
                   </span>
                 )}
               </div>
-              <p className="text-sm text-[var(--text-primary)] leading-snug">
-                <strong className="font-semibold">{safetyAlerts[0].title}:</strong>{' '}
-                {safetyAlerts[0].description}
-              </p>
+
+              <div className="space-y-2.5">
+                {(showAllAdvice ? safetyAlerts : safetyAlerts.slice(0, 2)).map((alert) => (
+                  <p key={alert.id} className="text-sm text-[var(--text-primary)] leading-snug">
+                    <strong
+                      className={`font-semibold ${
+                        alert.severity === 'critical'
+                          ? 'text-[var(--danger-text)]'
+                          : alert.severity === 'info'
+                            ? 'text-[var(--accent-text)]'
+                            : 'text-[var(--warn-text)]'
+                      }`}
+                    >
+                      {alert.title}:
+                    </strong>{' '}
+                    {alert.description}
+                  </p>
+                ))}
+              </div>
+
+              {safetyAlerts.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllAdvice((v) => !v)}
+                  className="text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                >
+                  {showAllAdvice
+                    ? 'Свернуть'
+                    : `Показать все советы (${safetyAlerts.length})`}
+                </button>
+              )}
             </section>
           )}
         </div>
@@ -770,18 +718,20 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
           {totalCount === 0 ? (
             <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-8 text-center space-y-4">
               <h2 className="font-display text-xl font-bold text-[var(--text-primary)]">
-                Расписание на сегодня для «{activeMember.name}» пусто
+                {activeMember.name?.trim()
+                  ? `Расписание на сегодня для «${activeMember.name.trim()}» пусто`
+                  : 'Расписание на сегодня пока пусто'}
               </h2>
               <p className="text-[var(--text-secondary)] max-w-md mx-auto">
-                Создайте курс приёма вручную или сфотографируйте бумажный рецепт от врача во вкладке «Рецепты».
+                Добавьте лекарство или народное средство прямо здесь — оно автоматически появится в расписании и Аптечке.
               </p>
               <button
                 type="button"
-                onClick={onGoToRecipes}
+                onClick={onOpenQuickAdd}
                 className="senior-btn app-btn inline-flex items-center gap-2 min-h-[48px] px-6 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold transition-colors"
               >
                 <Plus className="w-5 h-5" />
-                <span>Добавить курс лечения</span>
+                <span>Добавить в график приёма</span>
               </button>
             </div>
           ) : (
@@ -838,7 +788,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                           const isTaken = dose.status === 'taken';
                           const isSnoozed = dose.status === 'snoozed';
                           const isSpeaking = speakingKey === dose.key;
-                          const lowStock = dose.medication.quantity_current <= db.settings.low_stock_threshold;
+                          const lowStock =
+                            dose.medication.in_pharmacy !== false &&
+                            dose.medication.quantity_current <= db.settings.low_stock_threshold;
+                          const careTips = buildDoseCareTips(dose, safetyAlerts);
 
                           return (
                             <article
@@ -867,8 +820,15 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                                     </span>
                                   </div>
 
-                                  <p className="text-sm text-[var(--text-secondary)] truncate mt-0.5">
-                                    {dose.medication.inn}
+                                  <p className="text-sm text-[var(--text-secondary)] truncate mt-0.5 flex items-center gap-1.5">
+                                    {dose.medication.category === 'natural_remedy' && (
+                                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] shrink-0">
+                                        <Leaf className="w-3.5 h-3.5" />
+                                        <span>Народное</span>
+                                        <span aria-hidden="true">·</span>
+                                      </span>
+                                    )}
+                                    <span className="truncate">{dose.medication.inn}</span>
                                   </p>
 
                                   <p className="senior-subtext text-sm sm:text-base font-medium text-[var(--text-primary)] mt-2">
@@ -906,6 +866,32 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                                   </div>
                                 </div>
                               </div>
+
+                              {/* Helpful care tips under EVERY scheduled medication */}
+                              {careTips.length > 0 && (
+                                <div
+                                  data-dose-tips="true"
+                                  className="mt-3 rounded-xl px-3.5 py-2.5 bg-[var(--bg-surface)]/80 border border-[var(--border-soft)]/80 space-y-1.5"
+                                >
+                                  {careTips.map((tip, tIdx) => (
+                                    <p
+                                      key={tIdx}
+                                      className={`text-xs sm:text-sm leading-snug flex items-start gap-2 ${
+                                        tip.kind === 'warning'
+                                          ? 'text-[var(--warn-text)] font-medium'
+                                          : 'text-[var(--text-secondary)]'
+                                      }`}
+                                    >
+                                      {tip.kind === 'warning' ? (
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--warn-text)]" />
+                                      ) : (
+                                        <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--accent-text)]" />
+                                      )}
+                                      <span>{tip.text}</span>
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
 
                               <div className="mt-4 pt-3.5 border-t border-[var(--border-soft)]/75 flex flex-wrap items-center gap-2.5">
                                 <button

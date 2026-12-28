@@ -463,7 +463,7 @@ export const PrescriptionVerificationModal: React.FC<PrescriptionVerificationMod
                 <div className="rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-[var(--accent-text)] font-display font-bold text-sm">
                     <HeartPulse className="w-4 h-4 shrink-0" />
-                    <span>Автоматически добавить диагнозы из рецепта в Медкарту</span>
+                    <span>Автоматически добавить записи из назначения в раздел «Здоровье»</span>
                   </div>
                   <div className="space-y-1.5">
                     {detectedDiagnoses.map((d, i) => {

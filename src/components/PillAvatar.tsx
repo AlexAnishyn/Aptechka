@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import type { PillFormType } from '../types/models';
 
 export const PILL_PALETTE: Array<{ hex: string; label: string }> = [
@@ -29,6 +29,9 @@ export const PILL_FORM_OPTIONS: Array<{ value: PillFormType; label: string }> = 
   { value: 'sachet', label: 'Саше / порошок' },
   { value: 'ampoule', label: 'Ампула' },
   { value: 'patch', label: 'Пластырь' },
+  { value: 'herbs', label: 'Травы / семена' },
+  { value: 'infusion', label: 'Отвар / настой' },
+  { value: 'food_remedy', label: 'Народное средство' },
 ];
 
 function shadeHex(hex: string, percent: number): string {
@@ -47,6 +50,7 @@ interface PillAvatarProps {
   colorSecondary?: string;
   hasScoreLine?: boolean;
   photoPath?: string;
+  cleanPhoto?: boolean;
   size?: number;
   className?: string;
 }
@@ -57,10 +61,16 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
   colorSecondary,
   hasScoreLine = false,
   photoPath,
+  cleanPhoto = false,
   size = 64,
   className = '',
 }) => {
   const uid = useId().replace(/:/g, '');
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoPath]);
   const primary = colorPrimary || '#FFFFFF';
   const secondary = colorSecondary || '#FFFFFF';
   const primaryDark = shadeHex(primary, -28);
@@ -257,27 +267,90 @@ export const PillAvatar: React.FC<PillAvatarProps> = ({
           <circle cx="45" cy="32" r="1.1" fill={scoreStroke} />
         </g>
       )}
+
+      {formType === 'herbs' && (
+        <g>
+          {/* Herbal leaf + flax/natural seeds */}
+          <path
+            d="M17 44C17 26 30 14 48 13C47 31 37 44 17 44Z"
+            fill={`url(#g-lin-${uid})`}
+            stroke={strokeColor}
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <path d="M16 45C24 37 33 28 45 16" stroke="#FFFFFF" strokeOpacity="0.65" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M27 34V26M34 27H41" stroke="#FFFFFF" strokeOpacity="0.5" strokeWidth="1.2" strokeLinecap="round" />
+          {/* Natural seeds */}
+          <ellipse cx="42" cy="44" rx="5.5" ry="3.2" transform="rotate(-18 42 44)" fill="#B68B6B" stroke="#7A563B" strokeWidth="1.1" />
+          <ellipse cx="32" cy="49" rx="5" ry="2.8" transform="rotate(14 32 49)" fill="#C99E76" stroke="#7A563B" strokeWidth="1.1" />
+          <ellipse cx="47" cy="50" rx="4.6" ry="2.6" transform="rotate(8 47 50)" fill="#9E7352" stroke="#6B4A31" strokeWidth="1.1" />
+        </g>
+      )}
+
+      {formType === 'infusion' && (
+        <g>
+          {/* Warm herbal tea/infusion cup with steam & leaf */}
+          <path d="M23 13C23 10.5 25 10.5 25 8M31 14C31 11 33 11 33 8M39 13C39 10.5 41 10.5 41 8" stroke="#8C9690" strokeWidth="1.7" strokeLinecap="round" />
+          <path
+            d="M44 26H49C52.3 26 55 28.7 55 32C55 35.3 52.3 38 49 38H44"
+            stroke={strokeColor}
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            fill="none"
+          />
+          <path
+            d="M14 22H45V39C45 46.2 39.2 52 32 52H27C19.8 52 14 46.2 14 39V22Z"
+            fill={`url(#g-lin-${uid})`}
+            stroke={strokeColor}
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <ellipse cx="29.5" cy="22" rx="15.5" ry="3.8" fill={primaryLight} stroke={strokeColor} strokeWidth="1.3" />
+          <path d="M24 36C24 31 28 28 35 28C35 34 31 38 24 36Z" fill="#2E7D5B" fillOpacity="0.85" />
+          <path d="M24 36L33 29.5" stroke="#FFFFFF" strokeOpacity="0.7" strokeWidth="1.2" strokeLinecap="round" />
+        </g>
+      )}
+
+      {formType === 'food_remedy' && (
+        <g>
+          {/* Natural botanical bulb (garlic / ginger / honey drop) */}
+          <path
+            d="M32 10C30.5 15 29.5 18 27 21C20 24 16 30.5 16 38C16 46 22.5 52 32 52C41.5 52 48 46 48 38C48 30.5 44 24 37 21C34.5 18 33.5 15 32 10Z"
+            fill={`url(#g-rad-${uid})`}
+            stroke={strokeColor}
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <path d="M32 20C28 27 26 36 27 51" stroke={scoreStroke} strokeOpacity="0.55" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+          <path d="M32 20C36 27 38 36 37 51" stroke={scoreStroke} strokeOpacity="0.55" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+          {/* Sprout leaf on top */}
+          <path d="M32 13C35 9 40 8 44 10C41 14 36 15 32 13Z" fill="#5A9E7D" stroke="#2E7D5B" strokeWidth="1" />
+        </g>
+      )}
     </svg>
   );
 
-  if (photoPath) {
+  if (photoPath && !imgFailed) {
     return (
       <div
-        className={`relative shrink-0 rounded-2xl overflow-hidden border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] ${className}`}
+        className={`relative shrink-0 rounded-2xl overflow-hidden border border-[var(--border-soft)] bg-white ${className}`}
         style={{ width: size, height: size }}
       >
         <img
           src={photoPath}
           alt="Фото упаковки препарата"
           referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
           className="w-full h-full object-cover"
         />
-        <div
-          className="absolute -bottom-1 -right-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] p-0.5 shadow-sm"
-          title="Форма выпуска"
-        >
-          {renderVector(Math.max(24, Math.round(size * 0.44)))}
-        </div>
+        {!cleanPhoto && (
+          <div
+            className="absolute -bottom-1 -right-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] p-0.5 shadow-sm"
+            title="Форма выпуска"
+          >
+            {renderVector(Math.max(24, Math.round(size * 0.44)))}
+          </div>
+        )}
       </div>
     );
   }

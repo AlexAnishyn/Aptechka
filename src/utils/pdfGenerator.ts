@@ -203,7 +203,7 @@ export function generateDoctorReportPdf(
   ctx.fillStyle = '#52605A';
   ctx.font = '22px "Golos Text", Arial, sans-serif';
   ctx.fillText(
-    `Приложение «Аптечка» · Дата формирования: ${todayStr} · Период: ${periodDays} дн.`,
+    `Приложение Aptechka · Дата формирования: ${todayStr} · Период: ${periodDays} дн.`,
     margin + 28,
     margin + 100,
   );
@@ -222,6 +222,8 @@ export function generateDoctorReportPdf(
   // Patient Box + Medical Card Diagnoses
   const patientName = member?.name || db.profile.name || 'Не указано';
   const birthYear = member?.birth_year ?? db.profile.birth_year;
+  const sexTag =
+    member?.sex === 'female' ? ' · Жен.' : member?.sex === 'male' ? ' · Муж.' : '';
   const bloodType = member?.blood_type ? ` · Кровь: ${member.blood_type}` : '';
   const memberConditions = (db.medical_conditions || []).filter(
     (c) => !c.member_id || c.member_id === memberId,
@@ -243,13 +245,13 @@ export function generateDoctorReportPdf(
   ctx.fillStyle = '#1C2421';
   ctx.font = 'bold 23px Arial, sans-serif';
   ctx.fillText(
-    `Пациент: ${patientName}${birthYear ? ` (${birthYear} г.р.)` : ''}${bloodType}`,
+    `Пациент: ${patientName}${birthYear ? ` (${birthYear} г.р.)` : ''}${sexTag}${bloodType}`,
     margin + 24,
     y + 40,
   );
   ctx.font = '19px Arial, sans-serif';
   ctx.fillStyle = '#1C2421';
-  const diagLines = wrapLines(ctx, `Диагнозы (Медкарта): ${diagnosesText}`, contentWidth - 48);
+  const diagLines = wrapLines(ctx, `Особенности здоровья: ${diagnosesText}`, contentWidth - 48);
   ctx.fillText(diagLines[0] || '—', margin + 24, y + 74);
   if (diagLines[1]) {
     ctx.fillStyle = '#52605A';
@@ -351,7 +353,7 @@ export function generateDoctorReportPdf(
   ctx.fillStyle = '#52605A';
   ctx.font = '16px Arial, sans-serif';
   ctx.fillText(
-    'Документ сформирован локально в приложении «Аптечка» и предназначен для показа лечащему врачу.',
+    'Документ сформирован локально в приложении Aptechka и предназначен для показа лечащему врачу.',
     margin,
     height - 46,
   );

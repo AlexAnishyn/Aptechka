@@ -5,6 +5,7 @@ import {
   DEFAULT_FAMILY_MEMBER,
   DEFAULT_SETTINGS,
 } from './seedData';
+import { matchCatalogMedicationPhoto } from '../utils/medicationImageResolver';
 
 const LEGACY_STORAGE_KEY = 'aptetchka_local_db_v1';
 const LIGHT_MIRROR_KEY = 'aptetchka_meta_mirror_v2';
@@ -25,68 +26,103 @@ const LEGACY_STYLE_MAP: Record<string, AptetchkaDatabase['settings']['theme_styl
 };
 
 function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
-  const fallbackMember = {
+  const rawMembers = Array.isArray(raw.family_members) ? raw.family_members : [];
+  const chosenPrimary =
+    rawMembers.find((m) => m.relation === 'self') ||
+    rawMembers.find((m) => m.id === raw.active_member_id) ||
+    rawMembers[0];
+
+  const primaryId = chosenPrimary?.id || DEFAULT_FAMILY_MEMBER.id;
+  const singleMember = {
     ...DEFAULT_FAMILY_MEMBER,
-    name: raw.profile?.name || DEFAULT_FAMILY_MEMBER.name,
-    birth_year: raw.profile?.birth_year ?? DEFAULT_FAMILY_MEMBER.birth_year,
-    chronic_conditions: raw.profile?.chronic_conditions || DEFAULT_FAMILY_MEMBER.chronic_conditions,
-    allergies: raw.profile?.allergies || DEFAULT_FAMILY_MEMBER.allergies,
+    ...(chosenPrimary || {}),
+    id: primaryId,
+    relation: 'self' as const,
+    name: chosenPrimary?.name ?? raw.profile?.name ?? DEFAULT_FAMILY_MEMBER.name,
+    birth_year: chosenPrimary?.birth_year ?? raw.profile?.birth_year ?? null,
+    sex: chosenPrimary?.sex ?? raw.profile?.sex ?? '',
+    chronic_conditions: chosenPrimary?.chronic_conditions ?? raw.profile?.chronic_conditions ?? '',
+    allergies: chosenPrimary?.allergies ?? raw.profile?.allergies ?? '',
+    lifestyle_notes: chosenPrimary?.lifestyle_notes ?? raw.profile?.lifestyle_notes ?? '',
+    my_access_granted_to_them: 'full_card' as const,
+    their_access_granted_to_me: 'full_card' as const,
   };
-
-  const rawMembers =
-    Array.isArray(raw.family_members) && raw.family_members.length > 0
-      ? raw.family_members
-      : [fallbackMember];
-
-  const members = rawMembers.map((m) => ({
-    ...m,
-    my_access_granted_to_them:
-      m.my_access_granted_to_them || (m.relation === 'self' ? 'full_card' : 'schedule'),
-    their_access_granted_to_me:
-      m.their_access_granted_to_me || (m.relation === 'self' ? 'full_card' : 'schedule'),
-  }));
-
-  const activeId =
-    raw.active_member_id && members.some((m) => m.id === raw.active_member_id)
-      ? raw.active_member_id
-      : members[0].id;
 
   const rawStyle = String(raw.settings?.theme_style || DEFAULT_SETTINGS.theme_style);
   const mappedStyle = LEGACY_STYLE_MAP[rawStyle] || DEFAULT_SETTINGS.theme_style;
 
   const validDiaryTypes = new Set(['bp', 'spo2', 'temp', 'symptom']);
   const normalizedDiary = Array.isArray(raw.health_diary)
-    ? raw.health_diary.filter((d) => validDiaryTypes.has(d.type))
+    ? raw.health_diary.filter(
+        (d) => validDiaryTypes.has(d.type) && (!d.member_id || d.member_id === primaryId),
+      )
     : [];
 
+  const normalizedCourses = Array.isArray(raw.courses)
+    ? raw.courses.filter((c) => !c.member_id || c.member_id === primaryId)
+    : [];
+
+  const normalizedLogs = Array.isArray(raw.intake_logs)
+    ? raw.intake_logs.filter((l) => !l.member_id || l.member_id === primaryId)
+    : [];
+
+  const normalizedPrescriptions = Array.isArray(raw.prescriptions)
+    ? raw.prescriptions.filter((p) => !p.member_id || p.member_id === primaryId)
+    : [];
+
+  const normalizedConditions = Array.isArray(raw.medical_conditions)
+    ? raw.medical_conditions.filter((c) => !c.member_id || c.member_id === primaryId)
+    : [];
+
+  const rawEmergency = raw.settings?.care?.emergency_phone;
+  const normalizedEmergency =
+    typeof rawEmergency === 'string' && !(rawEmergency === '103' && (raw.version ?? 0) < 6)
+      ? rawEmergency
+      : '';
+
   return {
-    version: 4,
-    active_member_id: activeId,
-    family_members: members,
-    profile: raw.profile || {
-      name: members[0].name,
-      birth_year: members[0].birth_year,
-      chronic_conditions: members[0].chronic_conditions,
-      allergies: members[0].allergies,
+    version: 7,
+    active_member_id: primaryId,
+    family_members: [singleMember],
+    profile: {
+      name: singleMember.name,
+      birth_year: singleMember.birth_year,
+      sex: singleMember.sex,
+      chronic_conditions: singleMember.chronic_conditions,
+      allergies: singleMember.allergies,
+      lifestyle_notes: singleMember.lifestyle_notes,
     },
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings || {}),
+      fullscreen_alarm_override: true,
+      alarm_notifications_enabled: true,
+      alarm_sound: raw.settings?.alarm_sound || DEFAULT_SETTINGS.alarm_sound,
+      alarm_voice_enabled: raw.settings?.alarm_voice_enabled ?? true,
+      alarm_theme: raw.settings?.alarm_theme || DEFAULT_SETTINGS.alarm_theme,
       demo_mode: false,
       theme_style: mappedStyle,
       care: {
         ...DEFAULT_SETTINGS.care,
         ...(raw.settings?.care || {}),
-        emergency_phone: raw.settings?.care?.emergency_phone || '103',
+        emergency_phone: normalizedEmergency,
+        preferred_messenger: raw.settings?.care?.preferred_messenger || 'whatsapp',
       },
     },
-    medications: Array.isArray(raw.medications) ? raw.medications : [],
-    courses: Array.isArray(raw.courses) ? raw.courses : [],
-    intake_logs: Array.isArray(raw.intake_logs) ? raw.intake_logs : [],
-    prescriptions: Array.isArray(raw.prescriptions) ? raw.prescriptions : [],
-    medical_conditions: Array.isArray(raw.medical_conditions) ? raw.medical_conditions : [],
+    medications: Array.isArray(raw.medications)
+      ? raw.medications.map((m) => {
+          if (m.photo_path) return m;
+          const catalogPhoto = matchCatalogMedicationPhoto(m.name, m.inn);
+          return catalogPhoto ? { ...m, photo_path: catalogPhoto, photo_source: 'catalog' as const } : m;
+        })
+      : [],
+    courses: normalizedCourses,
+    intake_logs: normalizedLogs,
+    prescriptions: normalizedPrescriptions,
+    medical_conditions: normalizedConditions,
     health_diary: normalizedDiary,
     chat_messages: Array.isArray(raw.chat_messages) ? raw.chat_messages : [],
+    relative_shares: Array.isArray(raw.relative_shares) ? raw.relative_shares : [],
   };
 }
 
@@ -221,7 +257,7 @@ export function parseImportedDatabaseJson(jsonText: string):
     ) {
       return {
         ok: false,
-        error: 'Файл не похож на резервную копию «Аптечки». Проверьте формат JSON.',
+        error: 'Файл не похож на резервную копию Aptechka. Проверьте формат JSON.',
       };
     }
     const normalized = normalizeDatabase(parsed);

@@ -1,4 +1,4 @@
-import type { Course, Medication } from '../types/models';
+import type { AlarmScreenTheme, AlarmSoundId, Course, Medication, ScheduledDoseItem } from '../types/models';
 import { bytesToBase64 } from './pdfGenerator';
 
 interface CapacitorLocalNotificationsPlugin {
@@ -10,6 +10,7 @@ interface CapacitorLocalNotificationsPlugin {
     importance: number;
     visibility: number;
     vibration: boolean;
+    sound?: string;
   }) => Promise<void>;
   getPending: () => Promise<{ notifications: Array<{ id: number }> }>;
   cancel: (opts: { notifications: Array<{ id: number }> }) => Promise<void>;
@@ -19,9 +20,14 @@ interface CapacitorLocalNotificationsPlugin {
       title: string;
       body: string;
       channelId?: string;
+      extra?: Record<string, string>;
       schedule: { on: { hour: number; minute: number }; allowWhileIdle?: boolean };
     }>;
   }) => Promise<void>;
+  addListener?: (
+    eventName: 'localNotificationActionPerformed' | 'localNotificationReceived',
+    listenerFunc: (event: { notification?: { extra?: Record<string, string> }; extra?: Record<string, string> }) => void,
+  ) => Promise<{ remove: () => void }>;
 }
 
 interface CapacitorFilesystemPlugin {
@@ -56,13 +62,87 @@ export function isRunningInNativeApk(): boolean {
   return Boolean(cap?.isNativePlatform?.());
 }
 
+export function getWebNotificationPermission(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+export async function requestWebNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
+/**
+ * Fires an immediate system/browser popup notification (via Service Worker when registered so clicking it
+ * focuses or cold-launches Aptechka straight into the configured full-screen AlarmOverlay).
+ */
+export async function showWebAlarmNotification(dose: ScheduledDoseItem): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  const title = `Aptechka · Пора принять ${dose.medication.name}`;
+  const body = `${dose.time} — ${dose.course.dose_text}. Нажмите, чтобы открыть экран будильника.`;
+  const data = {
+    courseId: dose.course.id,
+    time: dose.time,
+    doseKey: dose.key,
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          tag: `aptechka-alarm-${dose.key}`,
+          requireInteraction: true,
+          data,
+        });
+        return true;
+      }
+    }
+  } catch {
+    // fall through to window Notification
+  }
+
+  try {
+    const n = new Notification(title, {
+      body,
+      tag: `aptechka-alarm-${dose.key}`,
+      requireInteraction: true,
+      data,
+    });
+    n.onclick = () => {
+      window.focus();
+      window.dispatchEvent(
+        new CustomEvent('aptechka:open-alarm', {
+          detail: { courseId: dose.course.id, time: dose.time },
+        }),
+      );
+      n.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Synchronizes all active courses to Android native LocalNotifications with high-importance channel
- * so reminders fire reliably even when the app is closed or the screen is locked.
+ * and full-screen alarm payload so reminders fire reliably even when the app is completely closed.
  */
 export async function syncNativeAlarms(
   courses: Course[],
   medications: Medication[],
+  options?: { alarmTheme?: AlarmScreenTheme; alarmSound?: AlarmSoundId; fullscreenOverride?: boolean },
 ): Promise<{ scheduled: number; isNative: boolean }> {
   const cap = getCapacitor();
   const plugin = cap?.Plugins?.LocalNotifications;
@@ -79,9 +159,9 @@ export async function syncNativeAlarms(
     if (plugin.createChannel) {
       await plugin.createChannel({
         id: 'aptechka_alarms',
-        name: 'Напоминания о приёме лекарств',
-        description: 'Важные напоминания и будильники приёма препаратов',
-        importance: 5, // MAX importance (heads-up + sound)
+        name: 'Будильник приёма лекарств',
+        description: 'Полноэкранные напоминания и звуковой будильник Aptechka',
+        importance: 5, // MAX importance (heads-up + full-screen intent on lock screen)
         visibility: 1, // PUBLIC on lock screen
         vibration: true,
       });
@@ -98,6 +178,7 @@ export async function syncNativeAlarms(
       title: string;
       body: string;
       channelId: string;
+      extra: Record<string, string>;
       schedule: { on: { hour: number; minute: number }; allowWhileIdle: boolean };
     }> = [];
 
@@ -112,8 +193,15 @@ export async function syncNativeAlarms(
         notifications.push({
           id: notifId++,
           title: `Пора принять: ${med.name} (${med.dosage})`,
-          body: `${course.dose_text}. Откройте «Аптечку», чтобы отметить приём.`,
+          body: `${course.dose_text}. Нажмите, чтобы открыть будильник Aptechka.`,
           channelId: 'aptechka_alarms',
+          extra: {
+            courseId: course.id,
+            time,
+            alarmTheme: options?.alarmTheme || 'calm',
+            alarmSound: options?.alarmSound || 'gentle_bell',
+            fullscreenOverride: options?.fullscreenOverride === false ? '0' : '1',
+          },
           schedule: {
             on: { hour: h, minute: m },
             allowWhileIdle: true,
@@ -129,6 +217,41 @@ export async function syncNativeAlarms(
   } catch {
     return { scheduled: 0, isNative: true };
   }
+}
+
+/**
+ * Listens for native Android notification taps or foreground arrivals to immediately open the full-screen AlarmOverlay.
+ */
+export function registerNativeAlarmListener(
+  onTrigger: (payload: { courseId: string; time: string }) => void,
+): () => void {
+  const cap = getCapacitor();
+  const plugin = cap?.Plugins?.LocalNotifications;
+  if (!plugin?.addListener) return () => {};
+
+  const handles: Array<{ remove: () => void }> = [];
+  const handleEvent = (ev: {
+    notification?: { extra?: Record<string, string> };
+    extra?: Record<string, string>;
+  }) => {
+    const extra = ev.notification?.extra || ev.extra;
+    if (extra?.courseId) {
+      onTrigger({ courseId: extra.courseId, time: extra.time || '' });
+    }
+  };
+
+  plugin.addListener('localNotificationActionPerformed', handleEvent).then((h) => handles.push(h)).catch(() => {});
+  plugin.addListener('localNotificationReceived', handleEvent).then((h) => handles.push(h)).catch(() => {});
+
+  return () => {
+    handles.forEach((h) => {
+      try {
+        h.remove();
+      } catch {
+        // ignore
+      }
+    });
+  };
 }
 
 /**
@@ -152,10 +275,10 @@ export async function saveOrSharePdfFile(
         directory: 'CACHE',
       });
       await sharePlugin.share({
-        title: 'Отчёт для врача — Аптечка',
-        text: 'Медицинский отчёт о приёме препаратов и дневник показателей',
+        title: 'Моя сводка — Aptechka',
+        text: 'Сводка приёма средств и дневника самочувствия',
         url: written.uri,
-        dialogTitle: 'Отправить PDF-отчёт врачу',
+        dialogTitle: 'Поделиться сводкой (PDF)',
       });
       return { sharedNatively: true };
     } catch {

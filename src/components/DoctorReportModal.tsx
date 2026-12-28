@@ -93,16 +93,16 @@ export const DoctorReportModal: React.FC<DoctorReportModalProps> = ({
         <div className="no-print flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-soft)]">
           <div>
             <h2 id="doctor-report-title" className="font-display text-xl font-bold text-[var(--text-primary)]">
-              Отчёт для врача (PDF)
+              Моя сводка
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Формируется настоящий файл .pdf прямо на телефоне без интернета
+              Формируется готовый файл .pdf прямо на устройстве без интернета
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Закрыть отчёт для врача"
+            aria-label="Закрыть «Мою сводку»"
             className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
@@ -120,7 +120,7 @@ export const DoctorReportModal: React.FC<DoctorReportModalProps> = ({
                 Лист контроля приёма и самочувствия
               </h1>
               <p className="text-sm text-[#52605A] mt-1">
-                Сформировано в приложении «Аптечка» · Дата: {todayStr} · Период: {periodDays} дней
+                Сформировано в приложении Aptechka · Дата: {todayStr} · Период: {periodDays} дней
               </p>
             </div>
             <div className="text-right">
@@ -154,7 +154,7 @@ export const DoctorReportModal: React.FC<DoctorReportModalProps> = ({
           {memberConditions.length > 0 && (
             <div>
               <h2 className="font-display text-lg font-bold mb-2">
-                Диагнозы из Медкарты ({memberConditions.length})
+                Особенности здоровья ({memberConditions.length})
               </h2>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm border-collapse">
@@ -309,7 +309,7 @@ export const DoctorReportModal: React.FC<DoctorReportModalProps> = ({
             ) : (
               <Download className="w-5 h-5" />
             )}
-            <span>{inApk ? 'Отправить PDF-отчёт врачу' : 'Скачать настоящий PDF (.pdf)'}</span>
+            <span>{inApk ? 'Поделиться сводкой (PDF)' : 'Скачать «Мою сводку» (PDF)'}</span>
           </button>
         </div>
       </div>

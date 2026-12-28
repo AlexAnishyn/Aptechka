@@ -1,7 +1,29 @@
 import type { AptetchkaDatabase, FamilyMember, Medication } from '../types/models';
-import { evaluateMedicationSafety } from './safetyEngine';
+import { evaluateFullScheduleSafety, evaluateMedicationSafety } from './safetyEngine';
 import { getExpiryInfo, toIsoDate } from './scheduleEngine';
 import { correctMedicalSpeech } from './speechMedicalCorrector';
+
+const HYPOTHETICAL_NATURAL_MATCHERS: Array<{
+  patterns: RegExp[];
+  name: string;
+  inn: string;
+}> = [
+  { patterns: [/чай.{0,12}(мёд|мед)|мёд.{0,12}ча[йяюе]/i], name: 'Чай с мёдом', inn: 'Чай + Мёд (Tea + Honey)' },
+  { patterns: [/(семен\w*\s+льна|льнян\w*|\bл[её]н\b|\bльна\b)/i], name: 'Семена льна', inn: 'Семена льна (Flaxseed)' },
+  { patterns: [/чеснок/i], name: 'Чеснок', inn: 'Чеснок (Garlic)' },
+  { patterns: [/зверобо/i], name: 'Зверобой', inn: 'Зверобой (St. Johns Wort)' },
+  { patterns: [/имбир/i], name: 'Имбирь', inn: 'Имбирь (Ginger)' },
+  { patterns: [/ромашк/i], name: 'Отвар ромашки', inn: 'Ромашка (Chamomile)' },
+  { patterns: [/шиповник/i], name: 'Отвар шиповника', inn: 'Шиповник (Rosehip)' },
+  { patterns: [/пустырник|валериан|боярышник/i], name: 'Успокоительный сбор', inn: 'Пустырник (Motherwort)' },
+  { patterns: [/солодк/i], name: 'Корень солодки', inn: 'Солодка (Licorice)' },
+  { patterns: [/малин|липов|лип[ауы]/i], name: 'Чай с малиной / липой', inn: 'Малина + Чай' },
+  { patterns: [/облепих/i], name: 'Облепиховое масло', inn: 'Облепиха' },
+  { patterns: [/куркум/i], name: 'Куркума', inn: 'Куркума (Turmeric)' },
+  { patterns: [/клюкв/i], name: 'Клюква / морс', inn: 'Клюква (Cranberry)' },
+  { patterns: [/\bм[её]д[ауо]?м?\b/i], name: 'Мёд', inn: 'Мёд (Honey)' },
+  { patterns: [/лимон/i], name: 'Чай с лимоном', inn: 'Лимон + Чай' },
+];
 
 interface OfflineDrugReference {
   names: string[];
@@ -173,22 +195,41 @@ export function answerOfflineAssistant(
   const memberCourses = db.courses.filter(
     (c) => c.is_active && (!c.member_id || c.member_id === memberId),
   );
-  const activeMeds = memberCourses
-    .map((c) => db.medications.find((m) => m.id === c.medication_id))
-    .filter((m): m is Medication => Boolean(m));
+  const scheduleEntries = memberCourses
+    .map((c) => {
+      const med = db.medications.find((m) => m.id === c.medication_id);
+      if (!med) return null;
+      return { course: c, medication: med };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-  const alerts = evaluateMedicationSafety(activeMeds);
+  const activeMeds = scheduleEntries.map((e) => e.medication);
+  const memberConditions = (db.medical_conditions || []).filter(
+    (c) => !c.member_id || c.member_id === memberId,
+  );
+
+  const alerts = evaluateFullScheduleSafety({
+    entries: scheduleEntries.map((e) => ({
+      medication: e.medication,
+      times: e.course.times,
+      meal_relation: e.course.meal_relation,
+    })),
+    conditions: memberConditions,
+    member: activeMember,
+  });
   const memberName = activeMember?.name || db.profile.name || 'вы';
 
   // 1. Specific drug lookup in local Russian encyclopedia
   const matchedEncyclopedia = OFFLINE_DRUG_ENCYCLOPEDIA.find((entry) =>
     entry.names.some((n) => q.includes(n)),
   );
-  if (matchedEncyclopedia && !q.includes('совместим')) {
-    const inStock = db.medications.find((m) =>
-      matchedEncyclopedia.names.some(
-        (n) => m.name.toLowerCase().includes(n) || m.inn.toLowerCase().includes(n),
-      ),
+  if (matchedEncyclopedia && !q.includes('совместим') && !q.includes('график') && !q.includes('расписан')) {
+    const inStock = db.medications.find(
+      (m) =>
+        m.in_pharmacy !== false &&
+        matchedEncyclopedia.names.some(
+          (n) => m.name.toLowerCase().includes(n) || m.inn.toLowerCase().includes(n),
+        ),
     );
     const stockNote = inStock
       ? `В вашей домашней аптечке: ${inStock.name} (${inStock.dosage}), остаток ${inStock.quantity_current} ${inStock.unit}, годен до ${inStock.expiry_date}.`
@@ -218,29 +259,126 @@ export function answerOfflineAssistant(
     };
   }
 
-  // 2. Compatibility / interaction check
-  if (q.includes('совместим') || q.includes('провер') || q.includes('конфликт') || q.includes('вместе')) {
-    if (activeMeds.length === 0) {
+  // 2. Specific natural remedy / drink question (e.g. "Можно ли мне чай с мёдом?", "Можно ли зверобой?")
+  const mentionedNatural = HYPOTHETICAL_NATURAL_MATCHERS.find((m) =>
+    m.patterns.some((re) => re.test(q)),
+  );
+  if (
+    mentionedNatural &&
+    !q.includes('график') &&
+    !q.includes('расписан') &&
+    !q.includes('разобра')
+  ) {
+    const alreadyInSchedule = scheduleEntries.some(
+      (e) =>
+        e.medication.name.toLowerCase().includes(mentionedNatural.name.toLowerCase()) ||
+        e.medication.inn.toLowerCase().includes(mentionedNatural.name.toLowerCase()),
+    );
+    const testEntries = alreadyInSchedule
+      ? scheduleEntries.map((e) => ({
+          medication: e.medication,
+          times: e.course.times,
+          meal_relation: e.course.meal_relation,
+        }))
+      : [
+          ...scheduleEntries.map((e) => ({
+            medication: e.medication,
+            times: e.course.times,
+            meal_relation: e.course.meal_relation,
+          })),
+          {
+            medication: {
+              name: mentionedNatural.name,
+              inn: mentionedNatural.inn,
+              category: 'natural_remedy' as const,
+            },
+            times: ['09:30', '17:00'],
+          },
+        ];
+
+    const fullChecked = evaluateFullScheduleSafety({
+      entries: testEntries,
+      conditions: memberConditions,
+      member: activeMember,
+    });
+    const relevant = fullChecked.filter(
+      (a) =>
+        (a.medications ?? []).some((m) =>
+          m.toLowerCase().includes(mentionedNatural.name.toLowerCase().split(' ')[0]),
+        ) || a.category === 'schedule_advice',
+    );
+    const hasRisk = relevant.some((a) => a.severity === 'critical' || a.severity === 'warning');
+    const medNames = scheduleEntries
+      .filter((e) => e.medication.category !== 'natural_remedy')
+      .map((e) => `${e.medication.name} (${e.course.times.join(', ')})`)
+      .join(', ');
+
+    const lines = relevant.map((a) => `• ${a.title}: ${a.description}`).join('\n');
+    const header = alreadyInSchedule
+      ? `«${mentionedNatural.name}» уже учтено в вашем расписании (${memberName}).`
+      : `Проверка «${mentionedNatural.name}» с вашим текущим графиком (${memberName})${medNames ? `: ${medNames}` : ''}.`;
+
+    return {
+      answer: `${header}\n\n${
+        lines ||
+        `Явных конфликтов с вашими текущими курсами не выявлено. Запивайте таблетки чистой водой и соблюдайте перерыв 30–60 минут с «${mentionedNatural.name}».`
+      }\n\nСовет: вы можете добавить «${mentionedNatural.name}» прямо в расписание во вкладке «Курсы → Народное средство / напиток», чтобы приложение учитывало точное время приёма.`,
+      hasWarning: hasRisk,
+    };
+  }
+
+  // 3. Full schedule + natural remedies + compatibility review
+  if (
+    q.includes('совместим') ||
+    q.includes('провер') ||
+    q.includes('конфликт') ||
+    q.includes('вместе') ||
+    q.includes('график') ||
+    q.includes('расписан') ||
+    q.includes('разобра') ||
+    q.includes('народн') ||
+    q.includes('трав') ||
+    q.includes('совет')
+  ) {
+    if (scheduleEntries.length === 0) {
       return {
-        answer: `У профиля «${memberName}» сейчас нет активных курсов. Добавьте назначения во вкладке «Рецепты», и я офлайн проверю все препараты на дубли по МНН и совместимость.`,
+        answer: `У профиля «${memberName}» сейчас нет активных курсов. Добавьте лекарства или народные средства (например, чай с мёдом, семена льна, травяной отвар) во вкладке «Курсы», и я разберу весь график с учётом ваших особенностей здоровья.`,
         hasWarning: false,
       };
     }
-    const listText = activeMeds.map((m) => `${m.name} (${m.inn})`).join(', ');
+
+    const drugsText = scheduleEntries
+      .filter((e) => e.medication.category !== 'natural_remedy')
+      .map((e) => `${e.medication.name} (${e.course.times.join(', ')})`)
+      .join(', ');
+    const naturalsText = scheduleEntries
+      .filter((e) => e.medication.category === 'natural_remedy')
+      .map((e) => `${e.medication.name} (${e.course.times.join(', ')})`)
+      .join(', ');
+
+    const summaryParts = [
+      `Разбор графика для «${memberName}»:`,
+      drugsText ? `• Лекарства: ${drugsText}` : '',
+      naturalsText
+        ? `• Народные средства и напитки: ${naturalsText}`
+        : '• Народные средства и напитки в расписании пока не добавлены (вы можете добавить, например, чай с мёдом или травы во вкладке «Курсы»).',
+    ].filter(Boolean);
+
     if (alerts.length === 0) {
       return {
-        answer: `Офлайн-проверка курсов (${memberName}): ${listText}.\n\nДублирования действующих веществ (МНН) и критических конфликтов не выявлено. Запивайте таблетки только чистой водой и не меняйте дозировку без врача.`,
+        answer: `${summaryParts.join('\n')}\n\nДублирования веществ (МНН) и конфликтов по времени не выявлено. Запивайте таблетки только чистой водой и не меняйте дозировку без врача.`,
         hasWarning: false,
       };
     }
     const lines = alerts.map((a) => `• ${a.title}: ${a.description}`).join('\n');
+    const hasRisk = alerts.some((a) => a.severity === 'critical' || a.severity === 'warning');
     return {
-      answer: `Офлайн-проверка активных курсов (${memberName}): ${listText}.\n\nОбратите внимание:\n${lines}\n\nНе отменяйте назначенные препараты самостоятельно — обсудите этот список с лечащим врачом.`,
-      hasWarning: true,
+      answer: `${summaryParts.join('\n')}\n\nРекомендации и на что обратить внимание:\n${lines}\n\nНе отменяйте назначенные препараты самостоятельно — при вопросах обсудите этот список с врачом.`,
+      hasWarning: hasRisk,
     };
   }
 
-  // 3. Food / coffee / grapefruit / alcohol
+  // 4. Food / coffee / grapefruit / alcohol
   if (
     q.includes('кофе') ||
     q.includes('грейпфрут') ||
@@ -249,26 +387,29 @@ export function answerOfflineAssistant(
     q.includes('вино') ||
     q.includes('ед')
   ) {
-    const foodAlerts = alerts.filter((a) => a.category === 'food_alcohol');
+    const foodAlerts = alerts.filter(
+      (a) => a.category === 'food_alcohol' || a.category === 'schedule_advice',
+    );
     if (foodAlerts.length > 0) {
       const notes = foodAlerts.map((a) => `• ${a.title}: ${a.description}`).join('\n');
       return {
-        answer: `По текущему курсу (${memberName}) есть важные ограничения по питанию и напиткам:\n\n${notes}\n\nБезопасное правило: запивайте лекарства чистой водой и делайте паузу 30–40 минут перед кофе или крепким чаем.`,
-        hasWarning: true,
+        answer: `По текущему курсу (${memberName}) есть важные рекомендации по питанию, напиткам и режиму:\n\n${notes}\n\nБезопасное правило: запивайте лекарства чистой водой и делайте паузу 30–40 минут перед чаем или кофе.`,
+        hasWarning: foodAlerts.some((a) => a.severity === 'critical' || a.severity === 'warning'),
       };
     }
     return {
       answer:
-        'Для надёжного действия лекарств запивайте их чистой водой комнатной температуры. Кофе, грейпфрутовый сок и алкоголь лучше не совмещать с приёмом таблеток — выдерживайте минимум 30–40 минут до кофе и полностью исключите алкоголь на время курсов.',
+        'Для надёжного действия лекарств запивайте их чистой водой комнатной температуры. Кофе, крепкий чай, грейпфрутовый сок и алкоголь лучше не совмещать с приёмом таблеток — выдерживайте минимум 30–40 минут до чая/кофе и полностью исключите алкоголь на время курсов.',
       hasWarning: false,
     };
   }
 
-  // 4. Symptom -> Home Pharmacy search (smart fuzzy match)
+  // 5. Symptom -> Home Pharmacy search (smart fuzzy match, actual pharmacy inventory only)
   const matchedSymptom = SYMPTOM_SYNONYMS.find((s) => s.keys.some((k) => q.includes(k)));
   if (matchedSymptom || q.includes('аптечк') || q.includes('что выпить') || q.includes('болит')) {
     const searchTerms = matchedSymptom ? matchedSymptom.searchTerms : q.split(/\s+/).filter((w) => w.length >= 4);
     const matches = db.medications.filter((m) => {
+      if (m.in_pharmacy === false) return false;
       const exp = getExpiryInfo(m.expiry_date, today);
       if (exp.status === 'expired' || m.quantity_current <= 0) return false;
       const hay = `${m.name} ${m.inn} ${m.indications} ${m.simple_guide.purpose}`.toLowerCase();
@@ -299,22 +440,59 @@ export function answerOfflineAssistant(
     };
   }
 
-  // 5. Medical Card / Diagnoses summary
-  if (q.includes('диагноз') || q.includes('медкарт') || q.includes('болезн') || q.includes('заболеван')) {
+  // 5. Personal Health Profile / Conditions summary
+  if (
+    q.includes('диагноз') ||
+    q.includes('медкарт') ||
+    q.includes('здоров') ||
+    q.includes('профил') ||
+    q.includes('обо мне') ||
+    q.includes('болезн') ||
+    q.includes('заболеван')
+  ) {
     const memberConditions = (db.medical_conditions || []).filter(
       (c) => !c.member_id || c.member_id === memberId,
     );
+    const pYear = activeMember?.birth_year ?? db.profile.birth_year;
+    const pAge = pYear ? new Date().getFullYear() - pYear : null;
+    const sexLabel =
+      activeMember?.sex === 'female'
+        ? 'женский'
+        : activeMember?.sex === 'male'
+          ? 'мужской'
+          : '';
+    const bmi =
+      activeMember?.height_cm && activeMember?.weight_kg && activeMember.height_cm > 50
+        ? (activeMember.weight_kg / Math.pow(activeMember.height_cm / 100, 2)).toFixed(1)
+        : null;
+
+    const baseFacts = [
+      pYear ? `Возраст: ~${pAge} лет (${pYear} г.р.)` : '',
+      sexLabel ? `Пол: ${sexLabel}` : '',
+      activeMember?.height_cm && activeMember?.weight_kg
+        ? `Рост/вес: ${activeMember.height_cm} см / ${activeMember.weight_kg} кг${bmi ? ` (ИМТ ${bmi})` : ''}`
+        : '',
+      activeMember?.blood_type ? `Группа крови: ${activeMember.blood_type}` : '',
+      `Аллергии: ${activeMember?.allergies || 'не указаны'}`,
+      activeMember?.lifestyle_notes ? `Образ жизни и заметки: ${activeMember.lifestyle_notes}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n• ');
+
     if (memberConditions.length > 0) {
       const list = memberConditions
-        .map((c) => `• ${c.name}${c.icd_code ? ` (МКБ-10: ${c.icd_code})` : ''}${c.doctor_info ? ` — ${c.doctor_info}` : ''}`)
+        .map(
+          (c) =>
+            `• ${c.name}${c.icd_code ? ` (МКБ-10: ${c.icd_code})` : ''}${c.doctor_info ? ` — ${c.doctor_info}` : ''}`,
+        )
         .join('\n');
       return {
-        answer: `В Медкарте профиля «${memberName}» записаны диагнозы:\n\n${list}\n\nГруппа крови: ${activeMember?.blood_type || 'не указана'}. Аллергии: ${activeMember?.allergies || 'не указаны'}.\nВы можете надиктовать новый диагноз или сфотографировать выписку во вкладке «Медкарта».`,
+        answer: `Ваш профиль (${memberName}):\n• ${baseFacts}\n\nОсобенности здоровья и наблюдения:\n${list}\n\nВсё это учитывается при проверке графика и советах. Обновить данные можно во вкладке «Здоровье».`,
         hasWarning: false,
       };
     }
     return {
-      answer: `В Медкарте профиля «${memberName}» диагнозы пока не занесены. Откройте вкладку «Медкарта», чтобы добавить болезни вручную, надиктовать голосом или загрузить фото выписки от врача.`,
+      answer: `Ваш профиль (${memberName}):\n• ${baseFacts}\n\nОсобенности здоровья пока не добавлены. Откройте вкладку «Здоровье», чтобы дополнить профиль, надиктовать наблюдения голосом или загрузить фото выписки.`,
       hasWarning: false,
     };
   }
@@ -324,7 +502,7 @@ export function answerOfflineAssistant(
     const rx = db.prescriptions[0];
     if (rx) {
       return {
-        answer: `Последний сохранённый рецепт: «${rx.title}» (${rx.doctor_info}, дата ${rx.date_issued}).\n\nРекомендации врача: ${rx.notes || 'без дополнительных заметок'}.\n\nВы можете открыть оригинал бланка во вкладке «Рецепты → Архив рецептов» или отсканировать новый рецепт.`,
+        answer: `Последнее сохранённое назначение: «${rx.title}» (${rx.doctor_info}, дата ${rx.date_issued}).\n\nРекомендации врача: ${rx.notes || 'без дополнительных заметок'}.\n\nВы можете открыть оригинал бланка во вкладке «Курсы → Сохранённые назначения» или отсканировать новый.`,
         hasWarning: false,
       };
     }
@@ -333,9 +511,10 @@ export function answerOfflineAssistant(
   const condCount = (db.medical_conditions || []).filter(
     (c) => !c.member_id || c.member_id === memberId,
   ).length;
+  const greetingPrefix = activeMember?.name ? `${activeMember.name}, я` : 'Я';
 
   return {
-    answer: `Работаю в автономном офлайн-режиме для профиля «${memberName}» (активных курсов: ${activeMeds.length}, диагнозов в Медкарте: ${condCount}, препаратов в аптечке: ${db.medications.length}).\n\nВы можете спросить:\n• про конкретное лекарство (например, «как пить Омепразол» или «что за препарат Бисопролол»);\n• про совместимость ваших текущих курсов;\n• что есть в аптечке от головной боли, давления, температуры или изжоги;\n• какие диагнозы записаны в вашей Медкарте.`,
+    answer: `${greetingPrefix} работаю в автономном режиме и учитываю ваш профиль (активных курсов: ${activeMeds.length}, записей в разделе «Здоровье»: ${condCount}, препаратов в аптечке: ${db.medications.filter((m) => m.in_pharmacy !== false).length}).\n\nВы можете спросить:\n• про конкретное лекарство или народное средство (например, «можно ли пить чай с мёдом?» или «как пить Омепразол»);\n• разобрать ваш график с лекарствами и народными средствами;\n• что есть в аптечке от головной боли, давления, температуры или изжоги;\n• какие данные и особенности записаны в вашем профиле.`,
     hasWarning: alerts.some((a) => a.severity === 'critical'),
   };
 }

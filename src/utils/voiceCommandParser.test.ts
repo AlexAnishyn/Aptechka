@@ -84,3 +84,55 @@ test('parseTodayVoiceCommand handles schedule queries and unknown phrases', () =
   const unknown = parseTodayVoiceCommand('Привет, какая сегодня погода', todaySchedule);
   assert.equal(unknown.kind, 'unknown');
 });
+
+test('parseTodayVoiceCommand matches natural remedies like Семена льна and Чеснок', () => {
+  const naturalSchedule: ScheduledDoseItem[] = [
+    ...todaySchedule,
+    {
+      key: 'c-flax__2026-12-26__08:00',
+      course: { ...sampleCourse, id: 'c-flax', medication_id: 'm-flax' },
+      medication: {
+        ...sampleMed,
+        id: 'm-flax',
+        name: 'Семена льна',
+        inn: 'Семена льна (Flaxseed)',
+        form_type: 'herbs',
+        category: 'natural_remedy',
+      },
+      time: '08:00',
+      scheduled_at: '2026-12-26T08:00',
+      period: 'morning',
+      status: 'pending',
+    },
+    {
+      key: 'c-garlic__2026-12-26__19:00',
+      course: { ...sampleCourse, id: 'c-garlic', medication_id: 'm-garlic' },
+      medication: {
+        ...sampleMed,
+        id: 'm-garlic',
+        name: 'Чеснок',
+        inn: 'Чеснок (Garlic)',
+        form_type: 'food_remedy',
+        category: 'natural_remedy',
+      },
+      time: '19:00',
+      scheduled_at: '2026-12-26T19:00',
+      period: 'evening',
+      status: 'pending',
+    },
+  ];
+
+  const flaxCmd = parseTodayVoiceCommand('Выпил лён', naturalSchedule);
+  assert.deepEqual(flaxCmd, {
+    kind: 'take_medication',
+    medicationName: 'Семена льна',
+    doseKey: 'c-flax__2026-12-26__08:00',
+  });
+
+  const garlicCmd = parseTodayVoiceCommand('Съел чеснок', naturalSchedule);
+  assert.deepEqual(garlicCmd, {
+    kind: 'take_medication',
+    medicationName: 'Чеснок',
+    doseKey: 'c-garlic__2026-12-26__19:00',
+  });
+});

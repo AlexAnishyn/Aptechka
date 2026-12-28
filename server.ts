@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -229,6 +232,54 @@ app.get('/api/ai/health', (_req, res) => {
   });
 });
 
+app.get('/api/geo/emergency', async (req, res) => {
+  // 1. Check standard cloud/CDN IP-country headers first
+  const headerCode =
+    (req.headers['cf-ipcountry'] as string | undefined) ||
+    (req.headers['x-appengine-country'] as string | undefined) ||
+    (req.headers['x-vercel-ip-country'] as string | undefined) ||
+    (req.headers['x-country-code'] as string | undefined) ||
+    '';
+  const cleanedHeader = headerCode.trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(cleanedHeader) && cleanedHeader !== 'XX' && cleanedHeader !== 'ZZ') {
+    res.json({ countryCode: cleanedHeader, source: 'ip' });
+    return;
+  }
+
+  // 2. Extract client IP from x-forwarded-for or socket and query GeoIP service
+  const forwarded = typeof req.headers['x-forwarded-for'] === 'string'
+    ? req.headers['x-forwarded-for'].split(',')[0].trim()
+    : '';
+  const rawIp = forwarded || req.socket.remoteAddress || '';
+  const cleanIp = rawIp.replace(/^::ffff:/, '').trim();
+  const isPrivateIp =
+    !cleanIp ||
+    cleanIp === '127.0.0.1' ||
+    cleanIp === '::1' ||
+    /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(cleanIp);
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2200);
+    const geoUrl = isPrivateIp
+      ? 'https://ipwho.is/?fields=success,country_code'
+      : `https://ipwho.is/${encodeURIComponent(cleanIp)}?fields=success,country_code`;
+    const geoRes = await fetch(geoUrl, { signal: controller.signal });
+    clearTimeout(timer);
+    if (geoRes.ok) {
+      const data = (await geoRes.json()) as { success?: boolean; country_code?: string };
+      if (data?.success && data.country_code && /^[A-Z]{2}$/i.test(data.country_code)) {
+        res.json({ countryCode: data.country_code.toUpperCase(), source: 'ip' });
+        return;
+      }
+    }
+  } catch {
+    // offline or blocked external lookup
+  }
+
+  res.json({ countryCode: 'INTL', source: 'fallback' });
+});
+
 app.post('/api/ai/scan-box', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
@@ -365,11 +416,11 @@ app.post('/api/ai/chat', async (req, res) => {
       model: 'gemini-helium',
       input: prompt,
       system_instruction:
-        'Ты заботливый медицинский помощник приложения «Аптечка» для пожилых людей и их близких. ЖЁСТКИЕ ПРАВИЛА:\n' +
+        'Ты заботливый медицинский помощник приложения Aptechka для пожилых людей и их близких. ЖЁСТКИЕ ПРАВИЛА:\n' +
         '1. Никогда не ставь диагнозы и не отменяй самостоятельно назначения лечащего врача.\n' +
         '2. Отвечай простым, уважительным, спокойным русским языком, короткими абзацами, без сложных терминов и БЕЗ ЭМОДЗИ.\n' +
-        '3. Опирайся на переданный список домашних лекарств (с МНН), активных курсов и аллергий пациента.\n' +
-        '4. Если есть совпадение по МНН или известное взаимодействие с едой/алкоголем/другими препаратами — явно и спокойно предупреди.\n' +
+        '3. Опирайся на переданный список домашних лекарств (с МНН), активное расписание (включая народные средства, травы, чай с мёдом, чеснок, семена льна и их точное время приёма), диагнозы из Медкарты и аллергии пациента.\n' +
+        '4. Всегда оценивай сочетание народных средств, напитков и еды с текущими лекарствами и диагнозами (сахарный диабет, гастрит, гипертония, аллергии), проверяй временной интервал между ними и давай конкретные практичные советы.\n' +
         '5. При любых опасных симптомах (боль в груди, одышка, отёк лица, давление выше 180/110, онемение) первым предложением рекомендуй срочно вызвать скорую помощь 103 или 112.',
       generation_config: { thinking_level: 'low' },
       store: false,
@@ -570,6 +621,577 @@ app.post('/api/care/telegram-alert', async (req, res) => {
     const message = err instanceof Error ? err.message : 'Не удалось связаться с Telegram API';
     res.status(502).json({ error: message });
   }
+});
+
+const MEDICATION_LOOKUP_SCHEMA = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', description: 'Название лекарства или натурального средства' },
+    inn: { type: 'string', description: 'Действующее вещество (МНН) на русском и латыни' },
+    category: { type: 'string', enum: ['medication', 'natural_remedy'] },
+    form_type: {
+      type: 'string',
+      enum: [
+        'tablet_round',
+        'tablet_oval',
+        'capsule',
+        'effervescent',
+        'drops',
+        'syrup',
+        'spray',
+        'ointment',
+        'inhaler',
+        'sachet',
+        'ampoule',
+        'patch',
+        'herbs',
+        'infusion',
+        'food_remedy',
+      ],
+    },
+    dosage: { type: 'string', description: 'Типовая дозировка, например 5 мг или 500 мг или 5 мл' },
+    dosage_options: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Список распространённых дозировок (2-4 варианта)',
+    },
+    unit: { type: 'string', description: 'Единица измерения (табл., капс., кап., мл, доз, пак., стак.)' },
+    default_dose_amount: { type: 'number', description: 'Обычное количество на 1 приём (число)' },
+    meal_relation: {
+      type: 'string',
+      enum: ['before_meal', 'with_meal', 'after_meal', 'anytime'],
+    },
+    suggested_color: { type: 'string', description: 'HEX цвет таблетки или упаковки' },
+    quantity_in_pack: { type: 'integer', description: 'Обычное количество в упаковке' },
+    indications: { type: 'string', description: 'Кратко от чего применяется' },
+    simple_guide: {
+      type: 'object',
+      properties: {
+        purpose: { type: 'string' },
+        with_food: { type: 'string' },
+        avoid: { type: 'string' },
+        see_doctor: { type: 'string' },
+      },
+      required: ['purpose', 'with_food', 'avoid', 'see_doctor'],
+    },
+  },
+  required: [
+    'name',
+    'inn',
+    'category',
+    'form_type',
+    'dosage',
+    'dosage_options',
+    'unit',
+    'default_dose_amount',
+    'meal_relation',
+    'suggested_color',
+    'quantity_in_pack',
+    'indications',
+    'simple_guide',
+  ],
+};
+
+app.post('/api/ai/lookup-medication', async (req, res) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ИИ-сервис недоступен, используется встроенный справочник.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  try {
+    const query = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
+    if (!query || query.length < 2) {
+      res.status(400).json({ error: 'Введите название препарата (минимум 2 символа).' });
+      return;
+    }
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Определи характеристики средства по названию: «${query}». Укажи действующее вещество (МНН), лекарственную форму (form_type), типовую дозировку и 2–4 популярные дозировки, подходящую единицу измерения (табл., капс., кап., мл, доз, пак., стак.), обычное количество на 1 приём, отношение к еде и краткую понятную подсказку (simple_guide). Если это народное средство (чай с мёдом, ромашка, семена льна и т.п.), ставь category = natural_remedy. Ответь строго в JSON по схеме, на русском языке, без эмодзи.`,
+      system_instruction:
+        'Ты точный фармацевтический справочник приложения Aptechka. Определяй реальные дозировки, формы выпуска и меры приёма по названию лекарства или народного средства. Пиши просто и понятно, без эмодзи.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: MEDICATION_LOOKUP_SCHEMA,
+      },
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim() || '{}';
+    res.json(JSON.parse(raw));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка определения препарата';
+    res.status(502).json({ error: message });
+  }
+});
+
+// Granular Relative Sharing Store (persisted in temp JSON file for cross-tab/device access)
+const SHARE_STORE_PATH = path.join(os.tmpdir(), 'aptechka-relative-shares.json');
+type StoredShareMap = Record<string, Record<string, unknown>>;
+
+function loadShareStore(): StoredShareMap {
+  try {
+    if (fs.existsSync(SHARE_STORE_PATH)) {
+      const raw = fs.readFileSync(SHARE_STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as StoredShareMap;
+    }
+  } catch {
+    // ignore corrupted file
+  }
+  return {};
+}
+
+function saveShareStore(store: StoredShareMap): void {
+  try {
+    fs.writeFileSync(SHARE_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
+  } catch {
+    // ignore disk errors
+  }
+}
+
+const relativeShareStore: StoredShareMap = loadShareStore();
+
+app.post('/api/share/publish', (req, res) => {
+  const snapshot = req.body?.snapshot;
+  const code = typeof snapshot?.invite_code === 'string' ? snapshot.invite_code.trim().toUpperCase() : '';
+  if (!code || !/^APT-[A-Z0-9-]{4,20}$/.test(code)) {
+    res.status(400).json({ error: 'Некорректный код доступа.' });
+    return;
+  }
+  relativeShareStore[code] = {
+    ...snapshot,
+    invite_code: code,
+    updated_at: new Date().toISOString(),
+  };
+  saveShareStore(relativeShareStore);
+  res.json({ ok: true, invite_code: code });
+});
+
+app.get('/api/share/:code', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const snapshot = relativeShareStore[code];
+  if (!snapshot) {
+    res.status(404).json({ error: 'Код доступа не найден или был отозван владельцем.' });
+    return;
+  }
+  res.json({ snapshot });
+});
+
+app.post('/api/share/:code/update', (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const snapshot = relativeShareStore[code] as Record<string, unknown> | undefined;
+  if (!snapshot) {
+    res.status(404).json({ error: 'Профиль по этому коду не найден.' });
+    return;
+  }
+
+  const section = typeof req.body?.section === 'string' ? req.body.section : '';
+  const payload = req.body?.payload && typeof req.body.payload === 'object' ? req.body.payload : {};
+  const perms = (snapshot.permissions || {}) as Record<string, string>;
+
+  if (!['schedule', 'pharmacy', 'courses', 'health'].includes(section)) {
+    res.status(400).json({ error: 'Неизвестный раздел.' });
+    return;
+  }
+  if (perms[section] !== 'edit') {
+    res.status(403).json({ error: 'Владелец открыл этот раздел только для просмотра.' });
+    return;
+  }
+
+  if (section === 'schedule' && payload.intake_log) {
+    const logs = Array.isArray(snapshot.intake_logs) ? [...snapshot.intake_logs] : [];
+    logs.push(payload.intake_log);
+    snapshot.intake_logs = logs.slice(-80);
+  } else if (section === 'pharmacy' && typeof payload.medication_id === 'string' && typeof payload.delta === 'number') {
+    const meds = Array.isArray(snapshot.medications) ? snapshot.medications : [];
+    snapshot.medications = meds.map((m: Record<string, unknown>) =>
+      m.id === payload.medication_id
+        ? { ...m, quantity_current: Math.max(0, Number(m.quantity_current || 0) + Number(payload.delta)) }
+        : m,
+    );
+  } else if (section === 'courses' && typeof payload.course_id === 'string' && typeof payload.is_active === 'boolean') {
+    const courses = Array.isArray(snapshot.courses) ? snapshot.courses : [];
+    snapshot.courses = courses.map((c: Record<string, unknown>) =>
+      c.id === payload.course_id ? { ...c, is_active: payload.is_active } : c,
+    );
+  } else if (section === 'health' && payload.diary_entry) {
+    const diary = Array.isArray(snapshot.health_diary) ? [...snapshot.health_diary] : [];
+    diary.unshift(payload.diary_entry);
+    snapshot.health_diary = diary.slice(0, 40);
+  }
+
+  snapshot.updated_at = new Date().toISOString();
+  relativeShareStore[code] = snapshot;
+  saveShareStore(relativeShareStore);
+  res.json({ ok: true, snapshot });
+});
+
+// ============================================================================
+// Medication Real Internet Photo Search + AI Packaging Design Fallback
+// ============================================================================
+const MED_IMAGE_CACHE_PATH = path.join(os.tmpdir(), 'aptechka-med-images-cache.json');
+type MedImageCacheEntry = {
+  photoUrl?: string;
+  source: 'internet' | 'ai_generated';
+  aiPalette?: { primaryColor: string; accentColor: string; subtitle: string };
+  cachedAt: string;
+};
+
+function loadMedImageCache(): Record<string, MedImageCacheEntry> {
+  try {
+    if (fs.existsSync(MED_IMAGE_CACHE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(MED_IMAGE_CACHE_PATH, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, MedImageCacheEntry>;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveMedImageCache(cache: Record<string, MedImageCacheEntry>): void {
+  try {
+    fs.writeFileSync(MED_IMAGE_CACHE_PATH, JSON.stringify(cache), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+const medImageCache = loadMedImageCache();
+
+function isGoodMedicationPhotoTitle(title: string): boolean {
+  const lower = title.toLowerCase();
+  if (!/\.(jpg|jpeg|png|webp)$/i.test(lower)) return false;
+  const banned = [
+    'structure',
+    'formula',
+    'skeletal',
+    'molecule',
+    '3d-balls',
+    'ball-and-stick',
+    'synthesis',
+    'pathway',
+    'diagram',
+    'chart',
+    'graph',
+    'logo',
+    'flag',
+    'icon',
+    'map',
+    'portrait',
+    'building',
+    'factory',
+    'hospital',
+  ];
+  return !banned.some((b) => lower.includes(b));
+}
+
+async function fetchImageAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'AptechkaApp/1.0 (https://aptechka.local)' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('image/') || contentType.includes('svg')) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 1500 || buf.length > 2_000_000) return null;
+    const mime = contentType.split(';')[0].trim();
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function searchWikimediaMedicationPhoto(queries: string[]): Promise<string | null> {
+  for (const q of queries) {
+    const clean = q.trim();
+    if (clean.length < 3) continue;
+    try {
+      const searchTerm = `${clean} tablets OR capsules OR box OR bottle OR medicine OR упаковка`;
+      const apiUrl =
+        'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6' +
+        `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=360&format=json`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const resp = await fetch(apiUrl, {
+        headers: { 'User-Agent': 'AptechkaApp/1.0 (https://aptechka.local)' },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as {
+        query?: {
+          pages?: Record<
+            string,
+            { title?: string; imageinfo?: Array<{ thumburl?: string; url?: string; mime?: string }> }
+          >;
+        };
+      };
+      const pages = Object.values(json.query?.pages || {});
+      for (const p of pages) {
+        const title = p.title || '';
+        const info = p.imageinfo?.[0];
+        if (!info || !isGoodMedicationPhotoTitle(title)) continue;
+        const imgUrl = info.thumburl || info.url;
+        if (!imgUrl) continue;
+        const dataUrl = await fetchImageAsDataUrl(imgUrl);
+        if (dataUrl) return dataUrl;
+      }
+    } catch {
+      // try next query
+    }
+  }
+  return null;
+}
+
+app.post('/api/medications/image', async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
+  const inn = typeof req.body?.inn === 'string' ? req.body.inn.trim().slice(0, 100) : '';
+  const dosage = typeof req.body?.dosage === 'string' ? req.body.dosage.trim().slice(0, 40) : '';
+  if (!name) {
+    res.status(400).json({ error: 'Укажите название препарата.' });
+    return;
+  }
+
+  const cacheKey = `${name.toLowerCase()}__${inn.toLowerCase()}`;
+  const cached = medImageCache[cacheKey];
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
+  // 1. Try real internet photo search on Wikimedia Commons (Russian brand + Latin INN)
+  const latinMatch = inn.match(/\(([A-Za-z][A-Za-z\s-]{2,40})\)/);
+  const queries = [name, latinMatch ? latinMatch[1] : '', inn.split('(')[0].trim()].filter(Boolean);
+  const internetDataUrl = await searchWikimediaMedicationPhoto(queries);
+  if (internetDataUrl) {
+    const entry: MedImageCacheEntry = {
+      photoUrl: internetDataUrl,
+      source: 'internet',
+      cachedAt: new Date().toISOString(),
+    };
+    medImageCache[cacheKey] = entry;
+    saveMedImageCache(medImageCache);
+    res.json(entry);
+    return;
+  }
+
+  // 2. Fallback: ask Gemini (free-tier gemini-helium) for authentic packaging color & subtitle
+  let aiPalette = {
+    primaryColor: '#1D4ED8',
+    accentColor: '#0EA5E9',
+    subtitle: inn || dosage || 'Аптечный препарат',
+  };
+  const ai = getAiClient();
+  if (ai) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Подбери узнаваемые фирменные цвета реальной аптечной упаковки для препарата «${name}» (${dosage}, МНН: ${inn || 'не указано'}). Верни JSON: primaryColor (основной насыщенный HEX цвет коробки/этикетки), accentColor (дополнительный HEX цвет полосы), subtitle (короткая подпись до 20 символов на русском, например "Таблетки 500 мг" или "Сироп от кашля").`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              primaryColor: { type: 'string' },
+              accentColor: { type: 'string' },
+              subtitle: { type: 'string' },
+            },
+            required: ['primaryColor', 'accentColor', 'subtitle'],
+          },
+        },
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<typeof aiPalette>;
+      if (parsed.primaryColor && /^#[0-9A-Fa-f]{6}$/.test(parsed.primaryColor)) {
+        aiPalette.primaryColor = parsed.primaryColor;
+      }
+      if (parsed.accentColor && /^#[0-9A-Fa-f]{6}$/.test(parsed.accentColor)) {
+        aiPalette.accentColor = parsed.accentColor;
+      }
+      if (parsed.subtitle && typeof parsed.subtitle === 'string') {
+        aiPalette.subtitle = parsed.subtitle.slice(0, 24);
+      }
+    } catch {
+      // use default palette
+    }
+  }
+
+  const entry: MedImageCacheEntry = {
+    source: 'ai_generated',
+    aiPalette,
+    cachedAt: new Date().toISOString(),
+  };
+  medImageCache[cacheKey] = entry;
+  saveMedImageCache(medImageCache);
+  res.json(entry);
+});
+
+// ============================================================================
+// Automatic Safe-Folder Filesystem Backups (Dedicated folder, NEVER Downloads)
+// ============================================================================
+const SAFE_BACKUP_DIR = path.join(os.homedir(), '.aptechka-backups');
+const SAFE_BACKUP_FILENAME_RE = /^aptechka-[a-z0-9_-]+\.json$/i;
+
+function ensureSafeBackupDir(): string {
+  if (!fs.existsSync(SAFE_BACKUP_DIR)) {
+    fs.mkdirSync(SAFE_BACKUP_DIR, { recursive: true, mode: 0o700 });
+  }
+  return SAFE_BACKUP_DIR;
+}
+
+function listSafeBackupFiles() {
+  const dir = ensureSafeBackupDir();
+  const names = fs.readdirSync(dir).filter((f) => SAFE_BACKUP_FILENAME_RE.test(f));
+  return names
+    .map((name) => {
+      const fullPath = path.join(dir, name);
+      const stat = fs.statSync(fullPath);
+      return {
+        name,
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+        path: fullPath,
+      };
+    })
+    .sort((a, b) => (a.modifiedAt < b.modifiedAt ? 1 : -1));
+}
+
+app.post('/api/backup/auto', (req, res) => {
+  try {
+    const jsonText = typeof req.body?.jsonText === 'string' ? req.body.jsonText : '';
+    if (!jsonText || jsonText.length < 20) {
+      res.status(400).json({ error: 'Пустой снимок данных для автобэкапа.' });
+      return;
+    }
+    // Validate JSON before saving
+    JSON.parse(jsonText);
+
+    const dir = ensureSafeBackupDir();
+    const latestFileName = 'aptechka-autobackup-latest.json';
+    const latestFilePath = path.join(dir, latestFileName);
+    fs.writeFileSync(latestFilePath, jsonText, { encoding: 'utf8', mode: 0o600 });
+
+    const today = new Date();
+    const yyyy = today.getFullYear();
+    const mm = String(today.getMonth() + 1).padStart(2, '0');
+    const dd = String(today.getDate()).padStart(2, '0');
+    const dailyFileName = `aptechka-backup-${yyyy}-${mm}-${dd}.json`;
+    const dailyFilePath = path.join(dir, dailyFileName);
+    fs.writeFileSync(dailyFilePath, jsonText, { encoding: 'utf8', mode: 0o600 });
+
+    // Retain the latest 10 daily archives to keep disk tidy
+    const allFiles = listSafeBackupFiles();
+    const dailyFiles = allFiles.filter((f) => f.name.startsWith('aptechka-backup-'));
+    for (const stale of dailyFiles.slice(10)) {
+      try {
+        fs.unlinkSync(stale.path);
+      } catch {
+        // ignore
+      }
+    }
+
+    const updatedFiles = listSafeBackupFiles();
+    const latestStat = fs.statSync(latestFilePath);
+    res.json({
+      ok: true,
+      folderPath: dir,
+      latestFilePath,
+      latestFileName,
+      savedAt: latestStat.mtime.toISOString(),
+      sizeBytes: latestStat.size,
+      files: updatedFiles,
+      locationKind: 'safe_server_folder',
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка сохранения автобэкапа';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.get('/api/backup/status', (_req, res) => {
+  try {
+    const dir = ensureSafeBackupDir();
+    const files = listSafeBackupFiles();
+    const latest = files.find((f) => f.name === 'aptechka-autobackup-latest.json') || files[0];
+    res.json({
+      ok: true,
+      folderPath: dir,
+      latestFilePath: latest?.path || path.join(dir, 'aptechka-autobackup-latest.json'),
+      latestFileName: latest?.name || 'aptechka-autobackup-latest.json',
+      savedAt: latest?.modifiedAt || '',
+      sizeBytes: latest?.sizeBytes || 0,
+      files,
+      locationKind: 'safe_server_folder',
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Не удалось прочитать папку автобэкапов';
+    res.status(500).json({ error: message });
+  }
+});
+
+app.get('/api/backup/file/:name', (req, res) => {
+  const name = String(req.params.name || '').trim();
+  if (!SAFE_BACKUP_FILENAME_RE.test(name)) {
+    res.status(400).json({ error: 'Недопустимое имя файла резервной копии.' });
+    return;
+  }
+  const dir = ensureSafeBackupDir();
+  const fullPath = path.join(dir, name);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Файл резервной копии не найден.' });
+    return;
+  }
+  res.type('application/json').send(fs.readFileSync(fullPath, 'utf8'));
+});
+
+app.post('/api/backup/open-folder', (_req, res) => {
+  const dir = ensureSafeBackupDir();
+  const files = listSafeBackupFiles();
+  let openedExternally = false;
+
+  // Attempt native desktop file manager launch only when a GUI session exists
+  const hasGui =
+    process.platform === 'darwin' ||
+    process.platform === 'win32' ||
+    Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+
+  if (hasGui) {
+    const cmd =
+      process.platform === 'darwin'
+        ? 'open'
+        : process.platform === 'win32'
+          ? 'explorer.exe'
+          : 'xdg-open';
+    try {
+      execFile(cmd, [dir], { timeout: 2000 }, () => {
+        // non-blocking desktop open
+      });
+      openedExternally = true;
+    } catch {
+      openedExternally = false;
+    }
+  }
+
+  res.json({
+    ok: true,
+    openedExternally,
+    folderPath: dir,
+    files,
+  });
 });
 
 async function startServer() {

@@ -1,6 +1,6 @@
 {
   "appId": "ru.aptechka.app",
-  "appName": "Аптечка",
+  "appName": "Aptechka",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"

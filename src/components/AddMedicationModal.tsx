@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   Edit3,
+  Leaf,
   Loader2,
   Mic,
   MicOff,
@@ -11,8 +12,14 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import type { BoxScanItem, Medication, PillFormType } from '../types/models';
+import type { BoxScanItem, Medication, PillFormType, RemedyCategory } from '../types/models';
 import { PillBuilder } from './PillBuilder';
+import {
+  MED_UNIT_SUGGESTIONS,
+  NATURAL_REMEDY_PRESETS,
+  NATURAL_UNIT_SUGGESTIONS,
+  type NaturalRemedyPreset,
+} from '../data/naturalRemedies';
 import {
   DEMO_DATAMATRIX_SAMPLES,
   DEMO_MED_BOX_IMAGE,
@@ -63,6 +70,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
 
   // Form fields (shared / prefilled from scan)
+  const [category, setCategory] = useState<RemedyCategory>('medication');
   const [name, setName] = useState('');
   const [inn, setInn] = useState('');
   const [dosage, setDosage] = useState('');
@@ -74,6 +82,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [unit, setUnit] = useState('табл.');
   const [expiryDate, setExpiryDate] = useState('2027-12-31');
   const [indications, setIndications] = useState('');
+  const [preparationNote, setPreparationNote] = useState('');
   const [photoPath, setPhotoPath] = useState<string | undefined>(undefined);
   const [guidePurpose, setGuidePurpose] = useState('');
   const [guideFood, setGuideFood] = useState('');
@@ -81,6 +90,25 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [guideDoctor, setGuideDoctor] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [listeningField, setListeningField] = useState<'name' | 'indications' | null>(null);
+
+  const applyNaturalPreset = (preset: NaturalRemedyPreset) => {
+    setCategory('natural_remedy');
+    setName(preset.name);
+    setInn(preset.inn);
+    setDosage(preset.dosage);
+    setFormType(preset.form_type);
+    setColorPrimary(preset.color_primary);
+    setHasScoreLine(false);
+    setQuantityTotal(preset.quantity_total);
+    setUnit(preset.unit);
+    setIndications(preset.indications);
+    setPreparationNote(preset.preparation_note);
+    setGuidePurpose(preset.simple_guide.purpose);
+    setGuideFood(preset.simple_guide.with_food);
+    setGuideAvoid(preset.simple_guide.avoid);
+    setGuideDoctor(preset.simple_guide.see_doctor);
+    setFormError(null);
+  };
 
   const speechOk = isSpeechRecognitionSupported();
 
@@ -337,11 +365,14 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
   const handleSubmitManual = (e: React.FormEvent) => {
     e.preventDefault();
+    const isNatural = category === 'natural_remedy';
     if (!name.trim()) {
-      setFormError('Укажите название препарата.');
+      setFormError(isNatural ? 'Укажите название средства (например, Семена льна или Чеснок).' : 'Укажите название препарата.');
       return;
     }
-    if (!dosage.trim()) {
+    const resolvedUnit = unit.trim() || (isNatural ? 'ст. л.' : 'табл.');
+    const resolvedDosage = dosage.trim() || (isNatural ? `1 ${resolvedUnit}` : '');
+    if (!resolvedDosage) {
       setFormError('Укажите дозировку (например, 5 мг или 500 мг).');
       return;
     }
@@ -349,22 +380,35 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     onSave({
       name: name.trim(),
       inn: inn.trim() || name.trim(),
-      dosage: dosage.trim(),
+      dosage: resolvedDosage,
       form_type: formType,
       color_primary: colorPrimary,
       color_secondary: formType === 'capsule' ? colorSecondary : undefined,
       has_score_line: hasScoreLine,
       quantity_current: Math.max(0, Number(quantityTotal) || 0),
       quantity_total: Math.max(1, Number(quantityTotal) || 1),
-      unit: unit.trim() || 'табл.',
+      unit: resolvedUnit,
       expiry_date: expiryDate || '2027-12-31',
       barcode: barcodeInput.trim() || undefined,
       photo_path: photoPath,
-      indications: indications.trim() || 'По назначению врача',
+      category,
+      preparation_note: preparationNote.trim() || undefined,
+      indications: indications.trim() || (isNatural ? 'Народное / натуральное средство' : 'По назначению врача'),
       simple_guide: {
-        purpose: guidePurpose.trim() || `Препарат ${name.trim()} (${dosage.trim()}). Уточните показания в инструкции.`,
-        with_food: guideFood.trim() || 'Запивайте достаточным количеством чистой воды.',
-        avoid: guideAvoid.trim() || 'Не совмещайте с алкоголем и не превышайте назначенную врачом дозу.',
+        purpose:
+          guidePurpose.trim() ||
+          (isNatural
+            ? `Народное средство «${name.trim()}» (${resolvedDosage}).`
+            : `Препарат ${name.trim()} (${resolvedDosage}). Уточните показания в инструкции.`),
+        with_food:
+          guideFood.trim() ||
+          preparationNote.trim() ||
+          'Запивайте достаточным количеством чистой воды.',
+        avoid:
+          guideAvoid.trim() ||
+          (isNatural
+            ? 'Учитывайте совместимость с постоянными лекарствами и возможную аллергию.'
+            : 'Не совмещайте с алкоголем и не превышайте назначенную врачом дозу.'),
         see_doctor: guideDoctor.trim() || 'При появлении сыпи, головокружения или ухудшении самочувствия.',
       },
     });
@@ -715,6 +759,71 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
         {/* Mode 4: Manual Form & Visual Pill Builder with Voice Input */}
         {mode === 'manual' && (
           <form onSubmit={handleSubmitManual} className="space-y-4">
+            {/* Category toggle: Medication vs Natural/Folk Remedy */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]">
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('medication');
+                  if (formType === 'herbs' || formType === 'infusion' || formType === 'food_remedy') {
+                    setFormType('tablet_round');
+                    setUnit('табл.');
+                  }
+                }}
+                className={`min-h-[42px] px-3 rounded-lg text-sm font-semibold transition-colors ${
+                  category === 'medication'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Лекарство / БАД
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('natural_remedy');
+                  if (formType !== 'herbs' && formType !== 'infusion' && formType !== 'food_remedy') {
+                    setFormType('herbs');
+                    setColorPrimary('#5A9E7D');
+                    setHasScoreLine(false);
+                    setUnit('ст. л.');
+                  }
+                }}
+                className={`min-h-[42px] px-3 rounded-lg text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                  category === 'natural_remedy'
+                    ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Leaf className="w-4 h-4" />
+                <span>Народное средство / травы</span>
+              </button>
+            </div>
+
+            {category === 'natural_remedy' && (
+              <div className="rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-3.5 space-y-2.5">
+                <p className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                  Быстрый выбор народного средства (или введите своё ниже):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {NATURAL_REMEDY_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyNaturalPreset(preset)}
+                      className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                        name === preset.name
+                          ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <PillBuilder
               formType={formType}
               colorPrimary={colorPrimary}
@@ -731,7 +840,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label htmlFor="med-name" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Название препарата *
+                  {category === 'natural_remedy' ? 'Название средства *' : 'Название препарата *'}
                 </label>
                 <div className="flex gap-1.5">
                   <input
@@ -739,7 +848,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Например: Бисопролол"
+                    placeholder={
+                      category === 'natural_remedy'
+                        ? 'Например: Семена льна, Чеснок, Ромашка'
+                        : 'Например: Бисопролол'
+                    }
                     className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                   />
                   {speechOk && (
@@ -761,33 +874,41 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
               </div>
               <div>
                 <label htmlFor="med-dosage" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Дозировка *
+                  {category === 'natural_remedy' ? 'Порция на приём' : 'Дозировка *'}
                 </label>
                 <input
                   id="med-dosage"
                   type="text"
                   value={dosage}
                   onChange={(e) => setDosage(e.target.value)}
-                  placeholder="Например: 5 мг"
+                  placeholder={
+                    category === 'natural_remedy'
+                      ? 'Например: 1 ст. л., 1 зубчик, ½ стакана'
+                      : 'Например: 5 мг'
+                  }
                   className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
               <div>
                 <label htmlFor="med-inn" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Действующее вещество (МНН)
+                  {category === 'natural_remedy' ? 'Растение / основной компонент' : 'Действующее вещество (МНН)'}
                 </label>
                 <input
                   id="med-inn"
                   type="text"
                   value={inn}
                   onChange={(e) => setInn(e.target.value)}
-                  placeholder="Например: Бисопролол (Bisoprolol)"
+                  placeholder={
+                    category === 'natural_remedy'
+                      ? 'Например: Семена льна (для проверки совместимости)'
+                      : 'Например: Бисопролол (Bisoprolol)'
+                  }
                   className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
               <div>
                 <label htmlFor="med-expiry" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Срок годности
+                  {category === 'natural_remedy' ? 'Хранить до (необязательно)' : 'Срок годности'}
                 </label>
                 <input
                   id="med-expiry"
@@ -799,7 +920,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
               </div>
               <div>
                 <label htmlFor="med-qty" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Количество в упаковке
+                  {category === 'natural_remedy' ? 'Примерно порций дома' : 'Количество в упаковке'}
                 </label>
                 <input
                   id="med-qty"
@@ -819,11 +940,43 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   type="text"
                   value={unit}
                   onChange={(e) => setUnit(e.target.value)}
-                  placeholder="табл., капс., мл, доз"
+                  placeholder={category === 'natural_remedy' ? 'ст. л., зубчик, стакан, г' : 'табл., капс., мл, доз'}
+                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                />
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {(category === 'natural_remedy' ? NATURAL_UNIT_SUGGESTIONS : MED_UNIT_SUGGESTIONS).map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => setUnit(u)}
+                      className={`px-2 py-0.5 rounded-lg text-xs font-medium border ${
+                        unit === u
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {category === 'natural_remedy' && (
+              <div>
+                <label htmlFor="med-prep" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                  Как готовить / принимать (памятка)
+                </label>
+                <input
+                  id="med-prep"
+                  type="text"
+                  value={preparationNote}
+                  onChange={(e) => setPreparationNote(e.target.value)}
+                  placeholder="Например: заварить 1 ст. л. кипятком, настоять 20 минут"
                   className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
               </div>
-            </div>
+            )}
 
             <div>
               <label htmlFor="med-indications" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
@@ -835,7 +988,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   type="text"
                   value={indications}
                   onChange={(e) => setIndications(e.target.value)}
-                  placeholder="Например: давление, пульс, от головы"
+                  placeholder={
+                    category === 'natural_remedy'
+                      ? 'Например: желудок, иммунитет, спокойный сон'
+                      : 'Например: давление, пульс, от головы'
+                  }
                   className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
                 />
                 {speechOk && (

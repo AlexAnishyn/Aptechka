@@ -1,16 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  CalendarCheck2,
-  ClipboardList,
-  Download,
-  HeartPulse,
-  MessageSquareHeart,
-  Moon,
-  Package,
-  Settings,
-  Sun,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Settings } from 'lucide-react';
 import type {
   AppSettings,
   AptetchkaDatabase,
@@ -22,8 +11,9 @@ import type {
   MedicalCondition,
   Medication,
   PrescribedItemDraft,
+  RelativeShareGrant,
   ScheduledDoseItem,
-  UserProfile,
+  SharedProfileSnapshot,
 } from './types/models';
 import {
   createEmptyDatabase,
@@ -33,11 +23,15 @@ import {
   saveDatabase,
 } from './data/localDb';
 import { DEFAULT_FAMILY_MEMBER } from './data/seedData';
-import { evaluateMedicationSafety } from './utils/safetyEngine';
-import { checkDoubleIntakeRisk, toIsoDate } from './utils/scheduleEngine';
+import { evaluateFullScheduleSafety } from './utils/safetyEngine';
+import { buildDailySchedule, checkDoubleIntakeRisk, toIsoDate } from './utils/scheduleEngine';
 import { filterNewDiagnosisCandidates } from './utils/diagnosisExtractor';
-import { syncNativeAlarms } from './utils/nativeBridge';
-import { checkForAppUpdate, getAppVersionInfo, type UpdateCheckResult } from './utils/appUpdate';
+import {
+  registerNativeAlarmListener,
+  showWebAlarmNotification,
+  syncNativeAlarms,
+} from './utils/nativeBridge';
+import { fetchSharedProfileByCode } from './utils/relativeShare';
 import { TodayScreen } from './screens/TodayScreen';
 import { PharmacyScreen } from './screens/PharmacyScreen';
 import { RecipesScreen } from './screens/RecipesScreen';
@@ -45,18 +39,30 @@ import { MedicalCardScreen } from './screens/MedicalCardScreen';
 import { AssistantScreen } from './screens/AssistantScreen';
 import { OnboardingModal } from './components/OnboardingModal';
 import { AddMedicationModal } from './components/AddMedicationModal';
+import { QuickAddScheduleModal } from './components/QuickAddScheduleModal';
+import { AlarmSettingsModal } from './components/AlarmSettingsModal';
+import { SharedProfileViewerModal } from './components/SharedProfileViewerModal';
 import { DoubleIntakeDialog } from './components/DoubleIntakeDialog';
 import { AlarmOverlay } from './components/AlarmOverlay';
 import { SettingsModal } from './components/SettingsModal';
+import { AptechkaLogo } from './components/AptechkaLogo';
+import { NavCategoryIcon, type NavTabId } from './components/NavCategoryIcon';
+import {
+  detectEmergencyByIp,
+  resolveActiveEmergencyInfo,
+  type EmergencyCountryInfo,
+} from './utils/emergencyGeo';
+import { resolveMedicationImage } from './utils/medicationImageResolver';
+import { performAutoBackup, type AutoBackupStatus } from './utils/autoBackup';
 
-type TabId = 'today' | 'pharmacy' | 'recipes' | 'card' | 'assistant';
+type TabId = NavTabId;
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'today', label: 'Сегодня', icon: CalendarCheck2 },
-  { id: 'pharmacy', label: 'Аптечка', icon: Package },
-  { id: 'recipes', label: 'Рецепты', icon: ClipboardList },
-  { id: 'card', label: 'Медкарта', icon: HeartPulse },
-  { id: 'assistant', label: 'Помощник', icon: MessageSquareHeart },
+const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
+  { id: 'today', label: 'Сегодня' },
+  { id: 'pharmacy', label: 'Аптечка' },
+  { id: 'recipes', label: 'Курсы' },
+  { id: 'card', label: 'Здоровье' },
+  { id: 'assistant', label: 'Помощник' },
 ];
 
 export default function App() {
@@ -75,31 +81,37 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<TabId>('today');
+  const [openNewCourseSignal] = useState(0);
   const [showAddMed, setShowAddMed] = useState(false);
+  const [showQuickAddSchedule, setShowQuickAddSchedule] = useState(false);
+  const [showAlarmSettings, setShowAlarmSettings] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [sharedProfileSnapshot, setSharedProfileSnapshot] =
+    useState<SharedProfileSnapshot | null>(null);
+  const [geoEmergency, setGeoEmergency] = useState<EmergencyCountryInfo | null>(null);
   const [alarmDose, setAlarmDose] = useState<ScheduledDoseItem | null>(null);
   const [doubleIntakeCheck, setDoubleIntakeCheck] = useState<{
     dose: ScheduledDoseItem;
     minutesAgo: number;
   } | null>(null);
-  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [loadingImageMedIds, setLoadingImageMedIds] = useState<string[]>([]);
+  const [autoBackupStatus, setAutoBackupStatus] = useState<AutoBackupStatus | null>(null);
+  const firedAlarmKeysRef = useRef<Set<string>>(new Set());
+  const attemptedMedImageIdsRef = useRef<Set<string>>(new Set());
+  const autoBackupTimerRef = useRef<number | null>(null);
 
-  // Check GitHub Releases once on launch when repo is linked (auto-set in CI APK builds)
+  // Detect user's country & local emergency number by IP once on mount
   useEffect(() => {
-    const info = getAppVersionInfo();
-    if (!info.githubRepo) return;
     let active = true;
-    checkForAppUpdate(info.githubRepo)
-      .then((res) => {
-        if (active && res.status === 'update_available' && res.downloadUrl) {
-          setAvailableUpdate(res);
-        }
+    detectEmergencyByIp(db?.settings.api_base_url)
+      .then((info) => {
+        if (active) setGeoEmergency(info);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, []);
+  }, [db?.settings.api_base_url]);
 
   // Hydrate full snapshot (including compressed photos) from IndexedDB on mount
   useEffect(() => {
@@ -116,12 +128,62 @@ export default function App() {
     };
   }, []);
 
-  // Persist every update to IndexedDB (+ lightweight mirror)
+  // Persist every update to IndexedDB (+ lightweight mirror) and schedule debounced safe-folder auto-backup
   useEffect(() => {
-    if (db) {
-      saveDatabase(db);
+    if (!db) return;
+    saveDatabase(db);
+
+    if (!db.settings.onboarding_completed) return;
+    if (autoBackupTimerRef.current !== null) {
+      window.clearTimeout(autoBackupTimerRef.current);
     }
+    autoBackupTimerRef.current = window.setTimeout(() => {
+      performAutoBackup(db, db.settings.api_base_url)
+        .then((status) => {
+          if (status) setAutoBackupStatus(status);
+        })
+        .catch(() => {});
+    }, 1200);
+
+    return () => {
+      if (autoBackupTimerRef.current !== null) {
+        window.clearTimeout(autoBackupTimerRef.current);
+      }
+    };
   }, [db]);
+
+  // Automatically resolve real internet photos (or AI-synthesized pack images) for pharmacy medications missing a photo
+  useEffect(() => {
+    if (!db) return;
+    const missing = db.medications.filter(
+      (m) => m.in_pharmacy !== false && !m.photo_path && !attemptedMedImageIdsRef.current.has(m.id),
+    );
+    if (missing.length === 0) return;
+
+    const apiBase = db.settings.api_base_url;
+    for (const med of missing) {
+      attemptedMedImageIdsRef.current.add(med.id);
+      setLoadingImageMedIds((prev) => (prev.includes(med.id) ? prev : [...prev, med.id]));
+      resolveMedicationImage(med, apiBase)
+        .then((resolved) => {
+          setDb((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              medications: prev.medications.map((item) =>
+                item.id === med.id && !item.photo_path
+                  ? { ...item, photo_path: resolved.photoPath, photo_source: resolved.source }
+                  : item,
+              ),
+            };
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          setLoadingImageMedIds((prev) => prev.filter((id) => id !== med.id));
+        });
+    }
+  }, [db?.medications, db?.settings.api_base_url]);
 
   // Synchronize Dark/Light class + 6 world visual style tokens on <html>
   useEffect(() => {
@@ -137,11 +199,115 @@ export default function App() {
     }
   }, [db?.settings.theme_mode, db?.settings.theme_style]);
 
-  // Synchronize native Android LocalNotifications inside APK whenever courses change
+  // Synchronize native Android LocalNotifications inside APK (always active for open & closed states)
   useEffect(() => {
     if (!db) return;
-    syncNativeAlarms(db.courses, db.medications).catch(() => {});
-  }, [db?.courses, db?.medications]);
+    syncNativeAlarms(db.courses, db.medications, {
+      alarmTheme: db.settings.alarm_theme,
+      alarmSound: db.settings.alarm_sound,
+      fullscreenOverride: true,
+    }).catch(() => {});
+  }, [
+    db?.courses,
+    db?.medications,
+    db?.settings.alarm_theme,
+    db?.settings.alarm_sound,
+  ]);
+
+  // Deep-link support for cold launch from closed state (?alarm=<courseId>&time=HH:mm and ?share=APT-...)
+  useEffect(() => {
+    if (!db || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const alarmCourseId = params.get('alarm');
+    const alarmTime = params.get('time') || '';
+    const shareCode = params.get('share');
+
+    const openAlarmByCourse = (courseId: string, time: string) => {
+      const todayStr = toIsoDate(new Date());
+      const schedule = buildDailySchedule(db.courses, db.medications, db.intake_logs, todayStr);
+      const match =
+        schedule.find((d) => d.course.id === courseId && (!time || d.time === time)) ||
+        schedule.find((d) => d.course.id === courseId) ||
+        schedule[0];
+      if (match) {
+        setAlarmDose(match);
+      }
+    };
+
+    if (alarmCourseId) {
+      openAlarmByCourse(alarmCourseId, alarmTime);
+    }
+
+    if (shareCode) {
+      fetchSharedProfileByCode(shareCode, db.settings.api_base_url)
+        .then((res) => {
+          if (res.ok) setSharedProfileSnapshot(res.snapshot);
+        })
+        .catch(() => {});
+    }
+
+    const unsubNative = registerNativeAlarmListener(({ courseId, time }) => {
+      openAlarmByCourse(courseId, time);
+    });
+
+    const onCustomAlarm = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ courseId?: string; time?: string }>).detail;
+      if (detail?.courseId) {
+        openAlarmByCourse(detail.courseId, detail.time || '');
+      }
+    };
+    window.addEventListener('aptechka:open-alarm', onCustomAlarm);
+
+    const onSwMessage = (ev: MessageEvent) => {
+      if (ev.data?.type === 'APTECHKA_OPEN_ALARM' && ev.data?.courseId) {
+        openAlarmByCourse(String(ev.data.courseId), String(ev.data.time || ''));
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      unsubNative();
+      window.removeEventListener('aptechka:open-alarm', onCustomAlarm);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [db]);
+
+  // Live minute-by-minute scheduler: fires system notification popup + full-screen AlarmOverlay on exact dose time
+  useEffect(() => {
+    if (!db) return;
+    const checkDueAlarms = () => {
+      const now = new Date();
+      const todayStr = toIsoDate(now);
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const currentHHMM = `${hh}:${mm}`;
+
+      const schedule = buildDailySchedule(db.courses, db.medications, db.intake_logs, todayStr);
+      for (const dose of schedule) {
+        if (dose.status === 'taken' || dose.status === 'skipped') continue;
+        const dueBySchedule = dose.status === 'pending' && dose.time === currentHHMM;
+        const dueBySnooze = dose.status === 'snoozed' && dose.log?.snoozed_until === currentHHMM;
+        if (!dueBySchedule && !dueBySnooze) continue;
+
+        const fireId = `${dose.key}__${currentHHMM}`;
+        if (firedAlarmKeysRef.current.has(fireId)) continue;
+        firedAlarmKeysRef.current.add(fireId);
+
+        // Always trigger both system notification and full-screen alarm overlay automatically
+        showWebAlarmNotification(dose).catch(() => {});
+        setAlarmDose(dose);
+        break;
+      }
+    };
+
+    checkDueAlarms();
+    const interval = window.setInterval(checkDueAlarms, 15_000);
+    return () => window.clearInterval(interval);
+  }, [db]);
 
   const activeMember: FamilyMember = useMemo(() => {
     if (!db) return DEFAULT_FAMILY_MEMBER;
@@ -152,13 +318,48 @@ export default function App() {
     );
   }, [db]);
 
+  const emergencyInfo = useMemo(
+    () => resolveActiveEmergencyInfo(geoEmergency, db?.settings.care.emergency_phone),
+    [geoEmergency, db?.settings.care.emergency_phone],
+  );
+
   const safetyAlerts = useMemo(() => {
     if (!db) return [];
-    const activeMeds = db.courses
+    const entries = db.courses
       .filter((c) => c.is_active && (!c.member_id || c.member_id === activeMember.id))
-      .map((c) => db.medications.find((m) => m.id === c.medication_id))
-      .filter((m): m is Medication => Boolean(m));
-    return evaluateMedicationSafety(activeMeds);
+      .map((c) => {
+        const med = db.medications.find((m) => m.id === c.medication_id);
+        if (!med) return null;
+        return {
+          medication: med,
+          times: c.times,
+          meal_relation: c.meal_relation,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    const memberConditions = (db.medical_conditions || []).filter(
+      (c) => !c.member_id || c.member_id === activeMember.id,
+    );
+
+    return evaluateFullScheduleSafety({
+      entries,
+      conditions: memberConditions,
+      member: activeMember,
+    });
+  }, [db, activeMember]);
+
+  const previewAlarmDose = useMemo(() => {
+    if (!db) return null;
+    const todayStr = toIsoDate(new Date());
+    const memberCourses = db.courses.filter(
+      (c) => !c.member_id || c.member_id === activeMember.id,
+    );
+    const memberLogs = db.intake_logs.filter(
+      (l) => !l.member_id || l.member_id === activeMember.id,
+    );
+    const sched = buildDailySchedule(memberCourses, db.medications, memberLogs, todayStr);
+    return sched.find((d) => d.status !== 'taken') || sched[0] || null;
   }, [db, activeMember.id]);
 
   if (!db) {
@@ -218,7 +419,7 @@ export default function App() {
       }
 
       const nextMeds = prev.medications.map((m) =>
-        m.id === dose.medication.id
+        m.id === dose.medication.id && m.in_pharmacy !== false
           ? { ...m, quantity_current: Math.max(0, m.quantity_current - dose.course.dose_amount) }
           : m,
       );
@@ -239,7 +440,7 @@ export default function App() {
           ),
       );
       const nextMeds = prev.medications.map((m) =>
-        m.id === dose.medication.id
+        m.id === dose.medication.id && m.in_pharmacy !== false
           ? {
               ...m,
               quantity_current: Math.min(
@@ -412,6 +613,32 @@ export default function App() {
     });
   };
 
+  const handleRefreshMedicationImage = (medId: string) => {
+    if (!db) return;
+    const med = db.medications.find((m) => m.id === medId);
+    if (!med) return;
+    attemptedMedImageIdsRef.current.add(medId);
+    setLoadingImageMedIds((prev) => (prev.includes(medId) ? prev : [...prev, medId]));
+    resolveMedicationImage(med, db.settings.api_base_url)
+      .then((resolved) => {
+        setDb((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            medications: prev.medications.map((item) =>
+              item.id === medId
+                ? { ...item, photo_path: resolved.photoPath, photo_source: resolved.source }
+                : item,
+            ),
+          };
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoadingImageMedIds((prev) => prev.filter((id) => id !== medId));
+      });
+  };
+
   const handleAddCourse = (courseInput: Omit<Course, 'id'>) => {
     const newCourse: Course = {
       ...courseInput,
@@ -419,6 +646,41 @@ export default function App() {
       id: `course-${Date.now()}`,
     };
     setDb((prev) => (prev ? { ...prev, courses: [newCourse, ...prev.courses] } : prev));
+  };
+
+  const handleAddNaturalRemedyCourse = (payload: {
+    medication: Omit<Medication, 'id' | 'created_at'>;
+    course: Omit<Course, 'id' | 'medication_id'>;
+  }) => {
+    const nowTs = Date.now();
+    setDb((prev) => {
+      if (!prev) return prev;
+      const existing = prev.medications.find(
+        (m) => m.name.trim().toLowerCase() === payload.medication.name.trim().toLowerCase(),
+      );
+      const medId = existing ? existing.id : `med-nat-${nowTs}`;
+      const nextMeds = existing
+        ? prev.medications
+        : [
+            {
+              ...payload.medication,
+              id: medId,
+              created_at: new Date(nowTs).toISOString(),
+            },
+            ...prev.medications,
+          ];
+      const newCourse: Course = {
+        ...payload.course,
+        id: `course-nat-${nowTs}`,
+        member_id: payload.course.member_id || activeMember.id,
+        medication_id: medId,
+      };
+      return {
+        ...prev,
+        medications: nextMeds,
+        courses: [newCourse, ...prev.courses],
+      };
+    });
   };
 
   const handleToggleCourseActive = (courseId: string) => {
@@ -596,94 +858,13 @@ export default function App() {
     });
   };
 
-  const handleSelectMember = (memberId: string) => {
-    setDb((prev) => {
-      if (!prev) return prev;
-      const target = prev.family_members.find((m) => m.id === memberId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        active_member_id: memberId,
-        profile: {
-          name: target.name,
-          birth_year: target.birth_year,
-          chronic_conditions: target.chronic_conditions,
-          allergies: target.allergies,
-        },
-      };
-    });
-  };
-
-  const handleAddMember = (memberInput: Omit<FamilyMember, 'id' | 'created_at'>) => {
-    setDb((prev) => {
-      if (!prev || prev.family_members.length >= 20) return prev;
-      const created: FamilyMember = {
-        ...memberInput,
-        id: `member-${Date.now()}`,
-        created_at: new Date().toISOString(),
-      };
-      return {
-        ...prev,
-        active_member_id: created.id,
-        family_members: [...prev.family_members, created],
-        profile: {
-          name: created.name,
-          birth_year: created.birth_year,
-          chronic_conditions: created.chronic_conditions,
-          allergies: created.allergies,
-        },
-      };
-    });
-  };
-
-  const handleDeleteMember = (memberId: string) => {
-    setDb((prev) => {
-      if (!prev || prev.family_members.length <= 1) return prev;
-      const remaining = prev.family_members.filter((m) => m.id !== memberId);
-      const nextActive =
-        prev.active_member_id === memberId ? remaining[0] : prev.family_members.find((m) => m.id === prev.active_member_id) || remaining[0];
-      return {
-        ...prev,
-        active_member_id: nextActive.id,
-        family_members: remaining,
-        profile: {
-          name: nextActive.name,
-          birth_year: nextActive.birth_year,
-          chronic_conditions: nextActive.chronic_conditions,
-          allergies: nextActive.allergies,
-        },
-      };
-    });
-  };
-
-  const handleUpdateProfile = (profile: UserProfile) => {
-    setDb((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        profile,
-        family_members: prev.family_members.map((m) =>
-          m.id === prev.active_member_id
-            ? {
-                ...m,
-                name: profile.name,
-                birth_year: profile.birth_year,
-                chronic_conditions: profile.chronic_conditions,
-                allergies: profile.allergies,
-              }
-            : m,
-        ),
-      };
-    });
-  };
-
   const handleUpdateMember = (memberId: string, patch: Partial<FamilyMember>) => {
     setDb((prev) => {
       if (!prev) return prev;
       const nextMembers = prev.family_members.map((m) =>
         m.id === memberId ? { ...m, ...patch } : m,
       );
-      const updatedActive = nextMembers.find((m) => m.id === prev.active_member_id);
+      const updatedActive = nextMembers[0];
       return {
         ...prev,
         family_members: nextMembers,
@@ -691,8 +872,10 @@ export default function App() {
           ? {
               name: updatedActive.name,
               birth_year: updatedActive.birth_year,
+              sex: updatedActive.sex,
               chronic_conditions: updatedActive.chronic_conditions,
               allergies: updatedActive.allergies,
+              lifestyle_notes: updatedActive.lifestyle_notes,
             }
           : prev.profile,
       };
@@ -796,26 +979,52 @@ export default function App() {
     setDb((prev) => (prev ? { ...prev, settings } : prev));
   };
 
-  const handleToggleThemeMode = () => {
-    setDb((prev) =>
-      prev
-        ? {
-            ...prev,
-            settings: {
-              ...prev.settings,
-              theme_mode: prev.settings.theme_mode === 'dark' ? 'light' : 'dark',
-            },
-          }
-        : prev,
-    );
+  const handleUpdateRelativeShares = (relativeShares: RelativeShareGrant[]) => {
+    setDb((prev) => (prev ? { ...prev, relative_shares: relativeShares } : prev));
   };
 
-  const isDark = db.settings.theme_mode === 'dark';
+  const handleQuickAddSchedule = (payload: {
+    newMedication?: Omit<Medication, 'id' | 'created_at'>;
+    existingMedicationId?: string;
+    course: Omit<Course, 'id' | 'medication_id'>;
+  }) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      let medId = payload.existingMedicationId || '';
+      let nextMeds = prev.medications;
+
+      if (!medId && payload.newMedication) {
+        medId = `med-${Date.now()}`;
+        const createdMed: Medication = {
+          ...payload.newMedication,
+          id: medId,
+          in_pharmacy: true,
+          created_at: new Date().toISOString(),
+        };
+        nextMeds = [createdMed, ...prev.medications];
+      }
+
+      if (!medId) return prev;
+
+      const createdCourse: Course = {
+        ...payload.course,
+        id: `course-${Date.now()}`,
+        medication_id: medId,
+        member_id: payload.course.member_id || prev.active_member_id,
+      };
+
+      return {
+        ...prev,
+        medications: nextMeds,
+        courses: [createdCourse, ...prev.courses],
+      };
+    });
+  };
 
   return (
     <div className={`min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors ${db.settings.senior_mode ? 'senior-mode' : ''}`}>
-      {/* Top Bar: 3-Zone Contract on Desktop, Compact Bar on Mobile */}
-      <header className="sticky top-0 z-30 h-[56px] lg:h-[64px] bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-soft)]">
+      {/* Top Bar: Clean 3-Zone Contract (Aptechka Logo — 5 Colorful Designer Tabs — Settings) */}
+      <header className="sticky top-0 z-30 h-[62px] lg:h-[68px] bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-soft)]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#top"
@@ -823,47 +1032,40 @@ export default function App() {
               e.preventDefault();
               setActiveTab('today');
             }}
-            className="font-display text-xl font-extrabold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0"
+            aria-label="Aptechka — на главную"
+            className="whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] rounded-xl"
           >
-            Аптечка
+            <AptechkaLogo size={36} />
           </a>
 
-          <nav className="hidden lg:flex items-center gap-7" aria-label="Основная навигация">
+          <nav className="hidden lg:flex items-center gap-2.5" aria-label="Основная навигация">
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  data-cat={item.id}
+                  data-active={active ? 'true' : undefined}
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setActiveTab(item.id)}
-                  className={`py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                    active
-                      ? 'text-[var(--accent-text)] border-[var(--accent)]'
-                      : 'text-[var(--text-secondary)] border-transparent hover:text-[var(--text-primary)]'
+                  className={`nav-cat-btn min-h-[44px] px-3.5 py-2 rounded-2xl border text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'font-bold -translate-y-[1px]' : 'font-semibold'
                   }`}
                 >
-                  {item.label}
+                  <NavCategoryIcon tab={item.id} size={22} active={active} />
+                  <span>{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleThemeMode}
-              aria-label={isDark ? 'Включить светлую тему' : 'Включить ночную тему'}
-              title={isDark ? 'Светлая тема' : 'Ночная тема'}
-              className="w-[42px] h-[42px] rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] inline-flex items-center justify-center shrink-0 transition-colors"
-            >
-              {isDark ? <Sun className="w-4 h-4 text-[var(--warn-text)]" /> : <Moon className="w-4 h-4 text-[var(--accent-text)]" />}
-            </button>
-
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => setShowSettings(true)}
-              aria-label="Настройки, темы и семья"
-              className="min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              aria-label="Открыть настройки приложения"
+              className="min-h-[42px] px-3.5 rounded-2xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
             >
               <Settings className="w-4 h-4 text-[var(--accent-text)]" />
               <span>Настройки</span>
@@ -874,73 +1076,30 @@ export default function App() {
 
       {/* Main Content */}
       <main id="top" className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 lg:pb-10">
-        {availableUpdate && availableUpdate.downloadUrl && (
-          <div className="mb-4 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-[var(--text-primary)]">
-                Доступна новая версия Аптечки ({availableUpdate.latestVersion})
-              </p>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Установится прямо поверх текущей — без удаления и с сохранением всех данных.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <a
-                href={availableUpdate.downloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[40px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-1.5"
-              >
-                <Download className="w-4 h-4" />
-                <span>Обновить сейчас</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => setAvailableUpdate(null)}
-                aria-label="Скрыть уведомление об обновлении"
-                className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--text-secondary)] inline-flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-
         {activeTab === 'today' && (
           <TodayScreen
             db={db}
             activeMember={activeMember}
             safetyAlerts={safetyAlerts}
+            emergencyInfo={emergencyInfo}
             onTakeDose={handleTakeDoseClick}
             onTakePeriod={handleTakePeriod}
             onSnoozeDose={handleSnoozeDose}
             onRecordPrnIntake={handleRecordPrnIntake}
             onAddDiaryEntry={handleAddDiaryEntry}
-            onUpdateMember={handleUpdateMember}
-            onToggleSeniorMode={() =>
-              setDb((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      settings: { ...prev.settings, senior_mode: !prev.settings.senior_mode },
-                    }
-                  : prev,
-              )
-            }
-            onToggleThemeMode={handleToggleThemeMode}
-            onSelectMember={handleSelectMember}
-            onOpenFamilyManager={() => setShowSettings(true)}
-            onTestAlarm={(dose) => setAlarmDose(dose)}
-            onGoToRecipes={() => setActiveTab('recipes')}
+            onOpenAlarmSettings={() => setShowAlarmSettings(true)}
+            onOpenQuickAdd={() => setShowQuickAddSchedule(true)}
           />
         )}
 
         {activeTab === 'pharmacy' && (
           <PharmacyScreen
             db={db}
+            loadingImageMedIds={loadingImageMedIds}
             onOpenAddModal={() => setShowAddMed(true)}
             onAdjustQuantity={handleAdjustQuantity}
             onDeleteMedication={handleDeleteMedication}
+            onRefreshMedicationImage={handleRefreshMedicationImage}
           />
         )}
 
@@ -948,7 +1107,9 @@ export default function App() {
           <RecipesScreen
             db={db}
             activeMember={activeMember}
+            openNewCourseSignal={openNewCourseSignal}
             onAddCourse={handleAddCourse}
+            onAddNaturalRemedyCourse={handleAddNaturalRemedyCourse}
             onToggleCourseActive={handleToggleCourseActive}
             onDeleteCourse={handleDeleteCourse}
             onConfirmPrescription={handleConfirmPrescription}
@@ -959,8 +1120,6 @@ export default function App() {
           <MedicalCardScreen
             db={db}
             activeMember={activeMember}
-            onSelectMember={handleSelectMember}
-            onOpenFamilyManager={() => setShowSettings(true)}
             onUpdateMember={handleUpdateMember}
             onAddConditions={handleAddConditions}
             onUpdateConditionStatus={handleUpdateConditionStatus}
@@ -979,25 +1138,27 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom 5-Tab Bar */}
+      {/* Mobile Fixed Bottom 5-Tab Bar with Colorful Category Icons & Active Glow */}
       <nav
         aria-label="Нижняя навигация"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-soft)] grid grid-cols-5 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[68px] px-1.5 py-1.5 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-soft)] grid grid-cols-5 items-center gap-1"
       >
         {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
+              data-cat={item.id}
+              data-active={active ? 'true' : undefined}
+              aria-current={active ? 'page' : undefined}
               onClick={() => setActiveTab(item.id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors px-0.5 ${
-                active ? 'text-[var(--accent-text)]' : 'text-[var(--text-secondary)]'
+              className={`nav-cat-btn h-full rounded-xl border flex flex-col items-center justify-center gap-0.5 px-0.5 ${
+                active ? 'font-bold' : 'font-semibold'
               }`}
             >
-              <Icon className="w-[21px] h-[21px]" />
-              <span className="text-[10px] font-semibold whitespace-nowrap">{item.label}</span>
+              <NavCategoryIcon tab={item.id} size={22} active={active} />
+              <span className="text-[10px] leading-tight whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}
@@ -1029,13 +1190,36 @@ export default function App() {
         />
       )}
 
+      {showQuickAddSchedule && (
+        <QuickAddScheduleModal
+          existingMedications={db.medications}
+          activeMemberId={activeMember.id}
+          apiBaseUrl={db.settings.api_base_url}
+          onSave={handleQuickAddSchedule}
+          onClose={() => setShowQuickAddSchedule(false)}
+        />
+      )}
+
+      {showAlarmSettings && (
+        <AlarmSettingsModal
+          settings={db.settings}
+          previewDose={previewAlarmDose}
+          onUpdateSettings={handleUpdateSettings}
+          onPreviewFullScreen={(dose) => setAlarmDose(dose)}
+          onClose={() => setShowAlarmSettings(false)}
+        />
+      )}
+
       {alarmDose && (
         <AlarmOverlay
           dose={alarmDose}
           voiceReadout={db.settings.voice_readout}
+          alarmVoiceEnabled={db.settings.alarm_voice_enabled !== false}
           voiceEngine={db.settings.voice_engine}
           voicePreset={db.settings.voice_preset}
           speechRate={db.settings.speech_rate}
+          alarmSound={db.settings.alarm_sound}
+          alarmTheme={db.settings.alarm_theme}
           apiBaseUrl={db.settings.api_base_url}
           demoMode={db.settings.demo_mode}
           onConfirmTaken={() => {
@@ -1054,14 +1238,25 @@ export default function App() {
         <SettingsModal
           db={db}
           activeMember={activeMember}
-          onUpdateProfile={handleUpdateProfile}
+          detectedEmergency={geoEmergency}
+          autoBackupStatus={autoBackupStatus}
+          onAutoBackupUpdated={setAutoBackupStatus}
           onUpdateSettings={handleUpdateSettings}
-          onSelectMember={handleSelectMember}
-          onAddMember={handleAddMember}
-          onUpdateMember={handleUpdateMember}
-          onDeleteMember={handleDeleteMember}
+          onUpdateRelativeShares={handleUpdateRelativeShares}
+          onOpenSharedProfile={(snapshot) => {
+            setShowSettings(false);
+            setSharedProfileSnapshot(snapshot);
+          }}
           onImportDatabase={(nextDb) => setDb(nextDb)}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {sharedProfileSnapshot && (
+        <SharedProfileViewerModal
+          initialSnapshot={sharedProfileSnapshot}
+          apiBaseUrl={db.settings.api_base_url}
+          onClose={() => setSharedProfileSnapshot(null)}
         />
       )}
     </div>

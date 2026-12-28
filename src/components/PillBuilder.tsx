@@ -45,7 +45,7 @@ export const PillBuilder: React.FC<PillBuilderProps> = ({
       </div>
 
       <div>
-        <p className="text-sm font-medium text-[var(--text-primary)] mb-2">Форма выпуска (12 видов)</p>
+        <p className="text-sm font-medium text-[var(--text-primary)] mb-2">Форма выпуска (15 видов, включая травы и народные)</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {PILL_FORM_OPTIONS.map((opt) => {
             const active = formType === opt.value;

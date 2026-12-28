@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Check, Eye, HeartPulse, Sparkles } from 'lucide-react';
+import { ArrowRight, Check, Eye, Sparkles } from 'lucide-react';
 import { PillAvatar } from './PillAvatar';
+import { AptechkaLogo } from './AptechkaLogo';
 
 interface OnboardingModalProps {
   onComplete: (options: { seniorMode: boolean; loadDemoData: boolean }) => void;
@@ -17,10 +18,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete }) 
     >
       <div className="w-full max-w-2xl rounded-[24px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5 text-[var(--accent-text)]">
-            <HeartPulse className="w-6 h-6" />
-            <span className="font-display font-extrabold text-xl text-[var(--text-primary)]">Аптечка</span>
-          </div>
+          <AptechkaLogo size={34} />
           <span className="text-sm font-medium text-[var(--text-secondary)] tabular-nums">Шаг {step} из 2</span>
         </div>
 
@@ -31,7 +29,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete }) 
                 Выберите удобный размер интерфейса
               </h1>
               <p className="text-base text-[var(--text-secondary)]">
-                Размер шрифта, тёмную тему и стиль оформления можно в любой момент переключить на главном экране.
+                Размер шрифта, тёмную тему и стиль оформления можно в любой момент переключить в «Настройках».
               </p>
             </div>
 
@@ -106,7 +104,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete }) 
                 Как вы хотите начать?
               </h1>
               <p className="text-base text-[var(--text-secondary)]">
-                Приложение полностью работает без интернета и поддерживает профили до 20 членов семьи. Можно сразу загрузить готовые примеры для знакомства.
+                Приложение полностью работает без интернета, помнит ваш личный профиль и помогает бережно следить за приёмами и здоровьем.
               </p>
             </div>
 

@@ -6,19 +6,15 @@ import {
   CheckCircle2,
   ClipboardPlus,
   FileDown,
-  HeartPulse,
   Loader2,
-  Lock,
   Mic,
   MicOff,
-  PhoneCall,
   Plus,
-  ShieldAlert,
   Sparkles,
   Stethoscope,
   Trash2,
   Upload,
-  UserCheck,
+  UserRound,
 } from 'lucide-react';
 import type {
   AptetchkaDatabase,
@@ -28,13 +24,8 @@ import type {
   ExtractedDiagnosisCandidate,
   FamilyMember,
   MedicalCondition,
-  MemberAccessLevel,
+  ProfileSex,
 } from '../types/models';
-import {
-  ACCESS_LEVEL_LABELS,
-  cleanTelHref,
-  FamilySwitcher,
-} from '../components/FamilySwitcher';
 import { DoctorReportModal } from '../components/DoctorReportModal';
 import { compressPhotoDataUrl } from '../data/localDb';
 import { extractDiagnosesFromInput } from '../services/aiClient';
@@ -48,8 +39,6 @@ import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/v
 interface MedicalCardScreenProps {
   db: AptetchkaDatabase;
   activeMember: FamilyMember;
-  onSelectMember: (memberId: string) => void;
-  onOpenFamilyManager: () => void;
   onUpdateMember: (memberId: string, patch: Partial<FamilyMember>) => void;
   onAddConditions: (
     memberId: string,
@@ -90,8 +79,6 @@ const SOURCE_LABELS: Record<ConditionSource, string> = {
 export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
   db,
   activeMember,
-  onSelectMember,
-  onOpenFamilyManager,
   onUpdateMember,
   onAddConditions,
   onUpdateConditionStatus,
@@ -99,23 +86,28 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
 }) => {
   const [editingPassport, setEditingPassport] = useState(false);
   const [passportDraft, setPassportDraft] = useState({
+    name: activeMember.name || '',
     birth_year: activeMember.birth_year ? String(activeMember.birth_year) : '',
+    sex: (activeMember.sex || '') as ProfileSex,
     blood_type: activeMember.blood_type || '',
     height_cm: activeMember.height_cm ? String(activeMember.height_cm) : '',
     weight_kg: activeMember.weight_kg ? String(activeMember.weight_kg) : '',
     allergies: activeMember.allergies || '',
+    lifestyle_notes: activeMember.lifestyle_notes || '',
   });
 
-  // Sync passport draft when switching member
+  // Sync draft when profile changes externally
   React.useEffect(() => {
     setPassportDraft({
+      name: activeMember.name || '',
       birth_year: activeMember.birth_year ? String(activeMember.birth_year) : '',
+      sex: (activeMember.sex || '') as ProfileSex,
       blood_type: activeMember.blood_type || '',
       height_cm: activeMember.height_cm ? String(activeMember.height_cm) : '',
       weight_kg: activeMember.weight_kg ? String(activeMember.weight_kg) : '',
       allergies: activeMember.allergies || '',
+      lifestyle_notes: activeMember.lifestyle_notes || '',
     });
-    setEditingPassport(false);
   }, [activeMember]);
 
   // Voice / text / document extraction state
@@ -186,14 +178,17 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
   const handleSavePassport = (e: React.FormEvent) => {
     e.preventDefault();
     onUpdateMember(activeMember.id, {
+      name: passportDraft.name.trim(),
       birth_year: passportDraft.birth_year ? Number(passportDraft.birth_year) : null,
+      sex: passportDraft.sex,
       blood_type: passportDraft.blood_type || undefined,
       height_cm: passportDraft.height_cm ? Number(passportDraft.height_cm) : null,
       weight_kg: passportDraft.weight_kg ? Number(passportDraft.weight_kg) : null,
       allergies: passportDraft.allergies.trim(),
+      lifestyle_notes: passportDraft.lifestyle_notes.trim(),
     });
     setEditingPassport(false);
-    setFeedbackMsg('Данные медкарты обновлены.');
+    setFeedbackMsg('Личный профиль сохранён — помощник уже учитывает обновлённые данные.');
   };
 
   const handleVoiceDictate = () => {
@@ -286,7 +281,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
     setExtractionPreview(null);
     setDictationText('');
     setFeedbackMsg(
-      `В медкарту «${activeMember.name}» добавлено записей: ${chosen.length}${
+      `В раздел «Здоровье» добавлено записей: ${chosen.length}${
         extractionPreview.includeAllergies && extractionPreview.result.allergies.length > 0
           ? ' (и обновлены аллергии)'
           : ''
@@ -328,129 +323,29 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
     setManualIcd('');
     setManualNotes('');
     setShowManualForm(false);
-    setFeedbackMsg('Диагноз добавлен в медицинскую карту.');
+    setFeedbackMsg('Запись добавлена в раздел «Здоровье».');
   };
 
-  const canViewMedicalCard =
-    activeMember.relation === 'self' || activeMember.their_access_granted_to_me === 'full_card';
-  const selfMember = db.family_members.find((m) => m.relation === 'self') || db.family_members[0];
-  const emergencyPhone = db.settings.care.emergency_phone || '103';
-
-  if (!canViewMedicalCard) {
-    const theirAccess = activeMember.their_access_granted_to_me || 'none';
-    const myAccess = activeMember.my_access_granted_to_them || 'none';
-    return (
-      <div className="space-y-6">
-        <FamilySwitcher
-          members={db.family_members}
-          activeMemberId={activeMember.id}
-          emergencyPhone={emergencyPhone}
-          onSelectMember={onSelectMember}
-          onOpenFamilyManager={onOpenFamilyManager}
-        />
-
-        <section
-          aria-label="Доступ к медицинской карте ограничен"
-          className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-6 sm:p-8 max-w-2xl mx-auto space-y-6"
-        >
-          <div className="flex items-start gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-[var(--warn-soft)] border border-[var(--warn-border)] text-[var(--warn-text)] flex items-center justify-center shrink-0">
-              <Lock className="w-7 h-7" />
-            </div>
-            <div className="space-y-1.5">
-              <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                Медкарта «{activeMember.name}» скрыта
-              </h1>
-              <p className="text-sm sm:text-base text-[var(--text-secondary)]">
-                {theirAccess === 'schedule'
-                  ? 'Этот член семьи открыл для вас только свой график приёма лекарств. Просмотр медицинской карты и диагнозов ограничен настройками приватности.'
-                  : 'Этот член семьи пока не открыл вам доступ к своим медицинским данным и графику приёма.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
-              <UserCheck className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Ваш доступ для {activeMember.name}</span>
-            </div>
-            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Выберите, какие ваши данные может просматривать {activeMember.name}:
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {(['none', 'schedule', 'full_card'] as MemberAccessLevel[]).map((level) => {
-                const selected = myAccess === level;
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() =>
-                      onUpdateMember(activeMember.id, { my_access_granted_to_them: level })
-                    }
-                    className={`app-btn min-h-[44px] px-3 text-xs sm:text-sm font-semibold border transition-colors ${
-                      selected
-                        ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
-                    }`}
-                  >
-                    {ACCESS_LEVEL_LABELS[level]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {activeMember.phone && (
-              <a
-                href={cleanTelHref(activeMember.phone)}
-                className="app-btn senior-btn min-h-[50px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-bold inline-flex items-center gap-2"
-              >
-                <PhoneCall className="w-5 h-5" />
-                <span>Позвонить: {activeMember.phone}</span>
-              </a>
-            )}
-            <a
-              href={cleanTelHref(emergencyPhone)}
-              className="app-btn min-h-[50px] px-4 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger-text)] font-bold inline-flex items-center gap-2"
-            >
-              <ShieldAlert className="w-5 h-5" />
-              <span>Скорая {emergencyPhone}</span>
-            </a>
-            {selfMember && selfMember.id !== activeMember.id && (
-              <button
-                type="button"
-                onClick={() => onSelectMember(selfMember.id)}
-                className="app-btn min-h-[50px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold"
-              >
-                Вернуться к моей медкарте
-              </button>
-            )}
-          </div>
-        </section>
-      </div>
-    );
-  }
+  const ageYears = activeMember.birth_year
+    ? new Date().getFullYear() - activeMember.birth_year
+    : null;
+  const sexLabel =
+    activeMember.sex === 'female'
+      ? 'Женский'
+      : activeMember.sex === 'male'
+        ? 'Мужской'
+        : 'Не указан';
 
   return (
     <div className="space-y-6">
-      <FamilySwitcher
-        members={db.family_members}
-        activeMemberId={activeMember.id}
-        emergencyPhone={emergencyPhone}
-        onSelectMember={onSelectMember}
-        onOpenFamilyManager={onOpenFamilyManager}
-      />
-
       {/* Top Banner */}
       <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-            Медицинская карточка · {activeMember.name}
+            Здоровье и профиль
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Личная карточка в приложении: болезни, аллергии и базовые параметры — всегда под рукой.
+            Один личный профиль и ваши особенности здоровья — чтобы помощник общался с вами бережно и давал точные советы.
           </p>
         </div>
         <button
@@ -459,7 +354,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
           className="app-btn senior-btn min-h-[48px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
         >
           <FileDown className="w-5 h-5" />
-          <span>PDF-выписка врачу</span>
+          <span>Моя сводка</span>
         </button>
       </section>
 
@@ -474,20 +369,28 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Patient Health Passport + Auto-import Suggestions */}
+        {/* Left Column: Single Personal Profile + Auto-import Suggestions */}
         <div className="lg:col-span-4 space-y-5">
-          <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[var(--accent-text)]">
-                <HeartPulse className="w-5 h-5" />
-                <h2 className="font-display font-bold text-lg text-[var(--text-primary)]">
-                  Паспорт здоровья
-                </h2>
+          <section
+            aria-label="Мой личный профиль"
+            className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-[var(--accent-text)]">
+                  <UserRound className="w-5 h-5" />
+                  <h2 className="font-display font-bold text-lg text-[var(--text-primary)]">
+                    Мой профиль
+                  </h2>
+                </div>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Базовые данные для ИИ-помощника и проверок
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingPassport((v) => !v)}
-                className="text-xs font-semibold text-[var(--accent-text)] hover:underline min-h-[36px] px-2"
+                className="text-xs font-semibold text-[var(--accent-text)] hover:underline min-h-[36px] px-2 shrink-0"
               >
                 {editingPassport ? 'Отмена' : 'Изменить'}
               </button>
@@ -495,6 +398,19 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
 
             {editingPassport ? (
               <form onSubmit={handleSavePassport} className="space-y-3">
+                <div>
+                  <label htmlFor="mc-name" className="block text-xs text-[var(--text-secondary)] mb-1">
+                    Имя (как к вам обращаться)
+                  </label>
+                  <input
+                    id="mc-name"
+                    type="text"
+                    value={passportDraft.name}
+                    onChange={(e) => setPassportDraft({ ...passportDraft, name: e.target.value })}
+                    placeholder="Например: Татьяна Васильевна"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label htmlFor="mc-year" className="block text-xs text-[var(--text-secondary)] mb-1">
@@ -503,27 +419,29 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     <input
                       id="mc-year"
                       type="number"
+                      min={1920}
+                      max={2025}
                       value={passportDraft.birth_year}
                       onChange={(e) => setPassportDraft({ ...passportDraft, birth_year: e.target.value })}
+                      placeholder="1958"
                       className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
                     />
                   </div>
                   <div>
-                    <label htmlFor="mc-blood" className="block text-xs text-[var(--text-secondary)] mb-1">
-                      Группа крови
+                    <label htmlFor="mc-sex" className="block text-xs text-[var(--text-secondary)] mb-1">
+                      Пол
                     </label>
                     <select
-                      id="mc-blood"
-                      value={passportDraft.blood_type}
-                      onChange={(e) => setPassportDraft({ ...passportDraft, blood_type: e.target.value })}
+                      id="mc-sex"
+                      value={passportDraft.sex}
+                      onChange={(e) =>
+                        setPassportDraft({ ...passportDraft, sex: e.target.value as ProfileSex })
+                      }
                       className="w-full min-h-[42px] px-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                     >
-                      <option value="">Не указана</option>
-                      {BLOOD_TYPES.filter(Boolean).map((bt) => (
-                        <option key={bt} value={bt}>
-                          {bt}
-                        </option>
-                      ))}
+                      <option value="">Не указан</option>
+                      <option value="female">Женский</option>
+                      <option value="male">Мужской</option>
                     </select>
                   </div>
                   <div>
@@ -552,6 +470,24 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   </div>
                 </div>
                 <div>
+                  <label htmlFor="mc-blood" className="block text-xs text-[var(--text-secondary)] mb-1">
+                    Группа крови (необязательно)
+                  </label>
+                  <select
+                    id="mc-blood"
+                    value={passportDraft.blood_type}
+                    onChange={(e) => setPassportDraft({ ...passportDraft, blood_type: e.target.value })}
+                    className="w-full min-h-[42px] px-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                  >
+                    <option value="">Не указана</option>
+                    {BLOOD_TYPES.filter(Boolean).map((bt) => (
+                      <option key={bt} value={bt}>
+                        {bt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
                   <label htmlFor="mc-allergy" className="block text-xs text-[var(--text-secondary)] mb-1">
                     Аллергии и непереносимость
                   </label>
@@ -560,41 +496,72 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     type="text"
                     value={passportDraft.allergies}
                     onChange={(e) => setPassportDraft({ ...passportDraft, allergies: e.target.value })}
+                    placeholder="Например: пенициллин, мёд, цитрусовые"
                     className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="mc-lifestyle" className="block text-xs text-[var(--text-secondary)] mb-1">
+                    Привычки и образ жизни (для советов ИИ)
+                  </label>
+                  <textarea
+                    id="mc-lifestyle"
+                    rows={2}
+                    value={passportDraft.lifestyle_notes}
+                    onChange={(e) =>
+                      setPassportDraft({ ...passportDraft, lifestyle_notes: e.target.value })
+                    }
+                    placeholder="Например: пью кофе по утрам, гуляю 30 минут, стараюсь есть меньше соли"
+                    className="w-full p-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                   />
                 </div>
                 <button
                   type="submit"
                   className="app-btn w-full min-h-[44px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold text-sm"
                 >
-                  Сохранить данные
+                  Сохранить профиль
                 </button>
               </form>
             ) : (
               <div className="space-y-3 text-sm">
+                <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3.5">
+                  <p className="text-xs text-[var(--text-secondary)]">Имя</p>
+                  <p className="font-display font-bold text-base text-[var(--text-primary)] mt-0.5">
+                    {activeMember.name || 'Не указано'}
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
+                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
+                    <p className="text-xs text-[var(--text-secondary)]">Год рождения</p>
+                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
+                      {activeMember.birth_year ? `${activeMember.birth_year}` : '—'}
+                      {ageYears ? (
+                        <span className="text-xs font-normal text-[var(--text-secondary)]">
+                          {' '}
+                          ({ageYears} лет)
+                        </span>
+                      ) : null}
+                    </p>
+                  </div>
+                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
+                    <p className="text-xs text-[var(--text-secondary)]">Пол</p>
+                    <p className="font-bold text-base text-[var(--text-primary)] mt-0.5">
+                      {sexLabel}
+                    </p>
+                  </div>
+                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
+                    <p className="text-xs text-[var(--text-secondary)]">Рост и вес</p>
+                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
+                      {activeMember.height_cm || activeMember.weight_kg
+                        ? `${activeMember.height_cm ? `${activeMember.height_cm} см` : '—'} · ${activeMember.weight_kg ? `${activeMember.weight_kg} кг` : '—'}`
+                        : '—'}
+                    </p>
+                  </div>
                   <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
                     <p className="text-xs text-[var(--text-secondary)]">Группа крови</p>
                     <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
                       {activeMember.blood_type || 'Не указана'}
-                    </p>
-                  </div>
-                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
-                    <p className="text-xs text-[var(--text-secondary)]">Год рождения</p>
-                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
-                      {activeMember.birth_year || '—'}
-                    </p>
-                  </div>
-                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
-                    <p className="text-xs text-[var(--text-secondary)]">Рост</p>
-                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
-                      {activeMember.height_cm ? `${activeMember.height_cm} см` : '—'}
-                    </p>
-                  </div>
-                  <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3">
-                    <p className="text-xs text-[var(--text-secondary)]">Вес</p>
-                    <p className="font-mono-num font-bold text-base text-[var(--text-primary)] mt-0.5">
-                      {activeMember.weight_kg ? `${activeMember.weight_kg} кг` : '—'}
                     </p>
                   </div>
                 </div>
@@ -606,6 +573,15 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   </p>
                   <p className="text-[var(--text-primary)] font-medium mt-1">
                     {activeMember.allergies || 'Не указаны'}
+                  </p>
+                </div>
+
+                <div className="app-card-inner bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3.5">
+                  <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                    Привычки и образ жизни
+                  </p>
+                  <p className="text-[var(--text-primary)] mt-1 leading-snug">
+                    {activeMember.lifestyle_notes || 'Не заполнено — нажмите «Изменить», чтобы ИИ давал более точные советы.'}
                   </p>
                 </div>
               </div>
@@ -637,7 +613,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                 className="app-btn w-full min-h-[44px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center justify-center gap-2"
               >
                 <ClipboardPlus className="w-4 h-4" />
-                <span>Перенести в медкарту</span>
+                <span>Перенести в «Здоровье»</span>
               </button>
             </section>
           )}
@@ -822,7 +798,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     className="app-btn min-h-[42px] px-5 bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
                   >
                     <Check className="w-4 h-4" />
-                    <span>Добавить в медкарту</span>
+                    <span>Добавить в «Здоровье»</span>
                   </button>
                 </div>
               </div>
@@ -834,10 +810,10 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-                  Диагнозы и заболевания ({memberConditions.length})
+                  Особенности здоровья и наблюдения ({memberConditions.length})
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Каждый диагноз выделен отдельным блоком и автоматически включается в PDF-отчёт врачу и подсказки помощника.
+                  Каждая запись учитывается в подсказках помощника, проверке совместимости и сводке для врача.
                 </p>
               </div>
               <button

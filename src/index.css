@@ -906,6 +906,158 @@
   border-color: var(--taken-border);
 }
 
+/* =========================================================================
+   COLORFUL DESIGNER NAVIGATION BUTTONS (Per-Category Palette + Active Glow)
+   ========================================================================= */
+.nav-cat-btn {
+  --nav-bg: transparent;
+  --nav-bg-hover: rgba(15, 23, 42, 0.04);
+  --nav-border: transparent;
+  --nav-text: var(--text-secondary);
+  --nav-active-bg: var(--accent-soft);
+  --nav-active-border: var(--accent);
+  --nav-active-text: var(--accent-text);
+  --nav-glow: 0 4px 14px -2px rgba(37, 99, 235, 0.35);
+
+  background-color: var(--nav-bg);
+  border-color: var(--nav-border);
+  color: var(--nav-text);
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nav-cat-btn:hover {
+  background-color: var(--nav-bg-hover);
+  color: var(--nav-active-text);
+}
+
+.nav-cat-btn[data-active="true"] {
+  background-color: var(--nav-active-bg);
+  border-color: var(--nav-active-border);
+  color: var(--nav-active-text);
+  box-shadow: var(--nav-glow);
+}
+
+/* Today — Warm Amber / Sunburst */
+.nav-cat-btn[data-cat="today"] {
+  --nav-bg: rgba(245, 158, 11, 0.07);
+  --nav-bg-hover: rgba(245, 158, 11, 0.14);
+  --nav-border: rgba(245, 158, 11, 0.22);
+  --nav-text: #9A4809;
+  --nav-active-bg: #FEF3C7;
+  --nav-active-border: #F59E0B;
+  --nav-active-text: #9A3412;
+  --nav-glow: 0 5px 16px -3px rgba(245, 158, 11, 0.50), 0 0 0 2px rgba(251, 191, 36, 0.26);
+}
+
+/* Pharmacy — Emerald / Mint */
+.nav-cat-btn[data-cat="pharmacy"] {
+  --nav-bg: rgba(16, 185, 129, 0.07);
+  --nav-bg-hover: rgba(16, 185, 129, 0.14);
+  --nav-border: rgba(16, 185, 129, 0.22);
+  --nav-text: #046C4E;
+  --nav-active-bg: #D1FAE5;
+  --nav-active-border: #10B981;
+  --nav-active-text: #065F46;
+  --nav-glow: 0 5px 16px -3px rgba(16, 185, 129, 0.48), 0 0 0 2px rgba(52, 211, 153, 0.26);
+}
+
+/* Courses — Sapphire / Royal Blue */
+.nav-cat-btn[data-cat="recipes"] {
+  --nav-bg: rgba(59, 130, 246, 0.07);
+  --nav-bg-hover: rgba(59, 130, 246, 0.14);
+  --nav-border: rgba(59, 130, 246, 0.22);
+  --nav-text: #1D4ED8;
+  --nav-active-bg: #DBEAFE;
+  --nav-active-border: #3B82F6;
+  --nav-active-text: #1E40AF;
+  --nav-glow: 0 5px 16px -3px rgba(59, 130, 246, 0.48), 0 0 0 2px rgba(96, 165, 250, 0.26);
+}
+
+/* Health — Coral Rose / Vital Heart */
+.nav-cat-btn[data-cat="card"] {
+  --nav-bg: rgba(244, 63, 94, 0.07);
+  --nav-bg-hover: rgba(244, 63, 94, 0.14);
+  --nav-border: rgba(244, 63, 94, 0.22);
+  --nav-text: #BE123C;
+  --nav-active-bg: #FFE4E6;
+  --nav-active-border: #F43F5E;
+  --nav-active-text: #9F1239;
+  --nav-glow: 0 5px 16px -3px rgba(244, 63, 94, 0.46), 0 0 0 2px rgba(251, 113, 133, 0.26);
+}
+
+/* Assistant — Indigo-Violet / Care Spark */
+.nav-cat-btn[data-cat="assistant"] {
+  --nav-bg: rgba(139, 92, 246, 0.08);
+  --nav-bg-hover: rgba(139, 92, 246, 0.15);
+  --nav-border: rgba(139, 92, 246, 0.22);
+  --nav-text: #6D28D9;
+  --nav-active-bg: #EDE9FE;
+  --nav-active-border: #8B5CF6;
+  --nav-active-text: #5B21B6;
+  --nav-glow: 0 5px 16px -3px rgba(139, 92, 246, 0.46), 0 0 0 2px rgba(167, 139, 250, 0.28);
+}
+
+/* Dark mode luminous jewel category tokens */
+.dark .nav-cat-btn[data-cat="today"] {
+  --nav-bg: rgba(245, 158, 11, 0.10);
+  --nav-bg-hover: rgba(245, 158, 11, 0.20);
+  --nav-border: rgba(251, 191, 36, 0.26);
+  --nav-text: #FCD34D;
+  --nav-active-bg: rgba(245, 158, 11, 0.26);
+  --nav-active-border: #FBBF24;
+  --nav-active-text: #FEF3C7;
+  --nav-glow: 0 4px 18px -2px rgba(251, 191, 36, 0.45), 0 0 0 1px rgba(251, 191, 36, 0.45);
+}
+
+.dark .nav-cat-btn[data-cat="pharmacy"] {
+  --nav-bg: rgba(16, 185, 129, 0.10);
+  --nav-bg-hover: rgba(16, 185, 129, 0.20);
+  --nav-border: rgba(52, 211, 153, 0.26);
+  --nav-text: #6EE7B7;
+  --nav-active-bg: rgba(16, 185, 129, 0.26);
+  --nav-active-border: #34D399;
+  --nav-active-text: #D1FAE5;
+  --nav-glow: 0 4px 18px -2px rgba(52, 211, 153, 0.45), 0 0 0 1px rgba(52, 211, 153, 0.45);
+}
+
+.dark .nav-cat-btn[data-cat="recipes"] {
+  --nav-bg: rgba(59, 130, 246, 0.11);
+  --nav-bg-hover: rgba(59, 130, 246, 0.22);
+  --nav-border: rgba(96, 165, 250, 0.28);
+  --nav-text: #93C5FD;
+  --nav-active-bg: rgba(59, 130, 246, 0.28);
+  --nav-active-border: #60A5FA;
+  --nav-active-text: #DBEAFE;
+  --nav-glow: 0 4px 18px -2px rgba(96, 165, 250, 0.48), 0 0 0 1px rgba(96, 165, 250, 0.45);
+}
+
+.dark .nav-cat-btn[data-cat="card"] {
+  --nav-bg: rgba(244, 63, 94, 0.11);
+  --nav-bg-hover: rgba(244, 63, 94, 0.22);
+  --nav-border: rgba(251, 113, 133, 0.28);
+  --nav-text: #FDA4AF;
+  --nav-active-bg: rgba(244, 63, 94, 0.28);
+  --nav-active-border: #FB7185;
+  --nav-active-text: #FFE4E6;
+  --nav-glow: 0 4px 18px -2px rgba(251, 113, 133, 0.46), 0 0 0 1px rgba(251, 113, 133, 0.45);
+}
+
+.dark .nav-cat-btn[data-cat="assistant"] {
+  --nav-bg: rgba(139, 92, 246, 0.12);
+  --nav-bg-hover: rgba(139, 92, 246, 0.22);
+  --nav-border: rgba(167, 139, 250, 0.28);
+  --nav-text: #C4B5FD;
+  --nav-active-bg: rgba(139, 92, 246, 0.28);
+  --nav-active-border: #A78BFA;
+  --nav-active-text: #EDE9FE;
+  --nav-glow: 0 4px 18px -2px rgba(167, 139, 250, 0.48), 0 0 0 1px rgba(167, 139, 250, 0.45);
+}
+
 /* Senior Mode ergonomic typography & touch target elevation */
 .senior-mode {
   font-size: 1.18rem;

@@ -14,8 +14,10 @@ export const DEMO_MED_BOX_IMAGE = '/src/assets/images/demo_med_box_1798170213983
 export const DEFAULT_PROFILE: UserProfile = {
   name: 'Татьяна Васильевна',
   birth_year: 1958,
+  sex: 'female',
   chronic_conditions: 'Артериальная гипертензия I–II ст.',
   allergies: 'Пенициллин — уточнять у врача, мёд',
+  lifestyle_notes: 'Утром пью кофе, гуляю 30–40 минут, стараюсь есть меньше солёного',
 };
 
 export const DEFAULT_FAMILY_MEMBER: FamilyMember = {
@@ -23,49 +25,17 @@ export const DEFAULT_FAMILY_MEMBER: FamilyMember = {
   name: 'Татьяна Васильевна',
   relation: 'self',
   birth_year: 1958,
+  sex: 'female',
   blood_type: 'A(II) Rh+',
   height_cm: 164,
   weight_kg: 68,
   chronic_conditions: 'Артериальная гипертензия I–II ст., хронический гастрит',
   allergies: 'Пенициллин — уточнять у врача, мёд',
+  lifestyle_notes: 'Утром пью кофе, гуляю 30–40 минут, стараюсь есть меньше солёного',
   phone: '',
   my_access_granted_to_them: 'full_card',
   their_access_granted_to_me: 'full_card',
   avatar_color: '#2E7D5B',
-  created_at: new Date().toISOString(),
-};
-
-export const SECOND_DEMO_MEMBER: FamilyMember = {
-  id: 'member-spouse',
-  name: 'Николай Петрович',
-  relation: 'spouse',
-  birth_year: 1956,
-  blood_type: 'O(I) Rh+',
-  height_cm: 176,
-  weight_kg: 82,
-  chronic_conditions: 'Повышенный холестерин, профилактика сердца',
-  allergies: 'Не выявлены',
-  phone: '+7 (916) 555-12-90',
-  my_access_granted_to_them: 'full_card',
-  their_access_granted_to_me: 'schedule',
-  avatar_color: '#1D6E8C',
-  created_at: new Date().toISOString(),
-};
-
-export const THIRD_DEMO_MEMBER: FamilyMember = {
-  id: 'member-daughter',
-  name: 'Елена (дочь)',
-  relation: 'child',
-  birth_year: 1984,
-  blood_type: 'A(II) Rh+',
-  height_cm: 168,
-  weight_kg: 61,
-  chronic_conditions: '',
-  allergies: 'Не выявлены',
-  phone: '+7 (916) 555-24-18',
-  my_access_granted_to_them: 'schedule',
-  their_access_granted_to_me: 'none',
-  avatar_color: '#7A4E9E',
   created_at: new Date().toISOString(),
 };
 
@@ -78,6 +48,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   speech_rate: 0.95,
   voice_readout: true,
   fullscreen_alarm_override: true,
+  alarm_sound: 'gentle_bell',
+  alarm_voice_enabled: true,
+  alarm_theme: 'calm',
+  alarm_notifications_enabled: true,
   low_stock_threshold: 5,
   expiry_warning_days: 60,
   demo_mode: false,
@@ -86,34 +60,40 @@ export const DEFAULT_SETTINGS: AppSettings = {
   care: {
     contact_name: 'Елена (дочь)',
     contact_phone: '+7 (916) 555-24-18',
-    emergency_phone: '103',
+    emergency_phone: '',
+    preferred_messenger: 'whatsapp',
     auto_alert_enabled: true,
     missed_minutes_threshold: 60,
-    telegram_bot_token: '',
-    telegram_chat_id: '',
   },
 };
 
 export function createEmptyDatabase(seniorMode = false): AptetchkaDatabase {
   const selfMember: FamilyMember = {
     id: 'member-primary',
-    name: 'Мой профиль',
+    name: '',
     relation: 'self',
     birth_year: null,
+    sex: '',
     chronic_conditions: '',
     allergies: '',
+    lifestyle_notes: '',
     my_access_granted_to_them: 'full_card',
     their_access_granted_to_me: 'full_card',
     avatar_color: '#2E7D5B',
     created_at: new Date().toISOString(),
   };
   return {
-    version: 4,
+    version: 7,
     active_member_id: selfMember.id,
     family_members: [selfMember],
-    profile: { name: '', birth_year: null, chronic_conditions: '', allergies: '' },
+    profile: { name: '', birth_year: null, sex: '', chronic_conditions: '', allergies: '', lifestyle_notes: '' },
     settings: {
       ...DEFAULT_SETTINGS,
+      care: {
+        ...DEFAULT_SETTINGS.care,
+        contact_name: '',
+        contact_phone: '',
+      },
       senior_mode: seniorMode,
       onboarding_completed: true,
     },
@@ -128,11 +108,12 @@ export function createEmptyDatabase(seniorMode = false): AptetchkaDatabase {
         id: 'welcome-1',
         role: 'assistant',
         content:
-          'Здравствуйте! Я ваш помощник в приложении «Аптечка». Работаю даже без интернета: проверю совместимость лекарств, подскажу что есть в домашней аптечке по симптомам и помогу вести медкарту и дневник всей семьи.',
+          'Здравствуйте! Я ваш помощник в приложении Aptechka. Работаю даже без интернета: учитываю ваш профиль, проверю совместимость средств и помогу следить за здоровьем и самочувствием.',
         has_warning: false,
         created_at: new Date().toISOString(),
       },
     ],
+    relative_shares: [],
   };
 }
 
@@ -151,19 +132,16 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
   const fiveDaysAgo = addDays(now, -5);
 
   return {
-    version: 4,
+    version: 7,
     active_member_id: DEFAULT_FAMILY_MEMBER.id,
-    family_members: [
-      { ...DEFAULT_FAMILY_MEMBER },
-      { ...SECOND_DEMO_MEMBER },
-      { ...THIRD_DEMO_MEMBER },
-    ],
+    family_members: [{ ...DEFAULT_FAMILY_MEMBER }],
     profile: { ...DEFAULT_PROFILE },
     settings: {
       ...DEFAULT_SETTINGS,
       senior_mode: seniorMode,
       onboarding_completed: true,
     },
+    relative_shares: [],
     medications: [
       {
         id: 'med-amlodipine',
@@ -178,6 +156,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'табл.',
         expiry_date: addDays(now, 420),
         barcode: '4607003241120',
+        photo_path: '/assets/meds/amlodipine.jpg',
+        photo_source: 'catalog',
         indications: 'Повышенное артериальное давление, гипертония, стенокардия',
         simple_guide: {
           purpose: 'Плавно расширяет сосуды и помогает поддерживать стабильное давление в течение суток.',
@@ -201,6 +181,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'табл.',
         expiry_date: addDays(now, 210),
         barcode: '4607027760410',
+        photo_path: '/assets/meds/cardiomagnyl.jpg',
+        photo_source: 'catalog',
         indications: 'Профилактика тромбозов, защита сердца и сосудов, разжижение крови',
         simple_guide: {
           purpose: 'Уменьшает риск образования тромбов и защищает сосуды сердца.',
@@ -224,6 +206,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'табл.',
         expiry_date: addDays(now, 38), // expiring soon (<60 days)
         barcode: '4601669007124',
+        photo_path: '/assets/meds/atorvastatin.jpg',
+        photo_source: 'catalog',
         indications: 'Повышенный холестерин, защита сосудов от атеросклероза',
         simple_guide: {
           purpose: 'Снижает уровень «плохого» холестерина в крови и защищает сосуды.',
@@ -248,6 +232,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'капс.',
         expiry_date: addDays(now, 310),
         barcode: '4602565018245',
+        photo_path: '/assets/meds/omeprazole.jpg',
+        photo_source: 'catalog',
         indications: 'Изжога, боли в желудке, защита слизистой желудка, живот',
         simple_guide: {
           purpose: 'Снижает кислотность желудочного сока и защищает стенки желудка.',
@@ -271,6 +257,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'табл.',
         expiry_date: addDays(now, 500),
         barcode: '4601808001525',
+        photo_path: '/assets/meds/paracetamol.jpg',
+        photo_source: 'catalog',
         indications: 'Головная боль, от головы, высокая температура, жар, простуда',
         simple_guide: {
           purpose: 'Помогает снизить температуру и облегчить головную или умеренную боль.',
@@ -294,6 +282,8 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         unit: 'флак.',
         expiry_date: addDays(now, -22), // expired!
         barcode: '4054839004210',
+        photo_path: '/assets/meds/nazivin.jpg',
+        photo_source: 'catalog',
         indications: 'Заложенность носа, насморк, простуда',
         simple_guide: {
           purpose: 'Быстро снимает отёк слизистой носа и облегчает носовое дыхание.',
@@ -357,33 +347,6 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         days_of_week: [1, 2, 3, 4, 5, 6, 7],
         start_date: addDays(now, -14),
         end_date: addDays(now, 16),
-        is_critical: false,
-        is_active: true,
-      },
-      {
-        id: 'course-spouse-cardio',
-        member_id: 'member-spouse',
-        medication_id: 'med-cardiomagnyl',
-        dose_amount: 1,
-        dose_text: '1 таблетка (75 мг)',
-        meal_relation: 'after_meal',
-        times: ['20:00'],
-        days_of_week: [1, 2, 3, 4, 5, 6, 7],
-        start_date: addDays(now, -20),
-        is_critical: true,
-        is_active: true,
-      },
-      {
-        id: 'course-spouse-statin',
-        member_id: 'member-spouse',
-        medication_id: 'med-atorvastatin',
-        dose_amount: 1,
-        dose_text: '1 таблетка (20 мг)',
-        meal_relation: 'anytime',
-        times: ['21:00'],
-        days_of_week: [1, 2, 3, 4, 5, 6, 7],
-        start_date: addDays(now, -10),
-        end_date: addDays(now, 20),
         is_critical: false,
         is_active: true,
       },
@@ -481,18 +444,6 @@ export function createSeedDatabase(seniorMode = false, now = new Date()): Aptetc
         source: 'document_photo',
         notes: 'Приём Омепразола курсами, избегать обезболивающих на голодный желудок.',
         created_at: new Date(now.getTime() - 190 * 86_400_000).toISOString(),
-      },
-      {
-        id: 'cond-3',
-        member_id: 'member-spouse',
-        name: 'Дислипидемия (повышенный холестерин)',
-        icd_code: 'E78',
-        status: 'chronic',
-        diagnosed_date: addDays(now, -220),
-        doctor_info: 'Смирнова Е.В., кардиолог',
-        source: 'document_photo',
-        notes: 'Аторвастатин 20 мг вечером, контроль биохимии раз в полгода.',
-        created_at: new Date(now.getTime() - 220 * 86_400_000).toISOString(),
       },
     ],
     health_diary: [
