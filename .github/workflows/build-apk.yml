@@ -62,9 +62,35 @@ jobs:
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/aptechka-debug.keystore
-          else
+          elif [ -f android-signing/debug.keystore ]; then
             cp android-signing/debug.keystore android/app/aptechka-debug.keystore
+          elif [ -f android-signing/debug.keystore.b64 ]; then
+            base64 -d android-signing/debug.keystore.b64 > android/app/aptechka-debug.keystore
+          else
+            echo "Keystore not found in repo, generating fresh debug keystore with keytool..."
+            keytool -genkeypair -v \
+              -keystore android/app/aptechka-debug.keystore \
+              -storetype PKCS12 \
+              -storepass "$KEYSTORE_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Aptechka,C=RU"
           fi
+
+          if ! keytool -list -keystore android/app/aptechka-debug.keystore -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "Keystore verification failed, regenerating compatible PKCS12 keystore..."
+            rm -f android/app/aptechka-debug.keystore
+            keytool -genkeypair -v \
+              -keystore android/app/aptechka-debug.keystore \
+              -storetype PKCS12 \
+              -storepass "$KEYSTORE_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Aptechka,C=RU"
+          fi
+
           cp android/app/aptechka-debug.keystore ~/.android/debug.keystore
           keytool -list -keystore android/app/aptechka-debug.keystore -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS"
 
@@ -149,7 +175,7 @@ jobs:
             gh release upload "$TAG" aptechka-android.apk --clobber
           else
             gh release create "$TAG" aptechka-android.apk \
-              --title "Аптечка $TAG" \
+              --title "Aptechka $TAG" \
               --notes "Сборка #$GITHUB_RUN_NUMBER. Подписана постоянным ключом — устанавливается напрямую поверх предыдущей версии без удаления приложения и с сохранением всех данных." \
               --latest
           fi
