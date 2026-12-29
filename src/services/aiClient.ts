@@ -16,7 +16,17 @@ import { detectRedFlags, evaluateFullScheduleSafety } from '../utils/safetyEngin
 import { getExpiryInfo, MEAL_LABELS, toIsoDate } from '../utils/scheduleEngine';
 import { answerOfflineAssistant } from '../utils/offlineAiEngine';
 import { isRunningInNativeApk } from '../utils/nativeBridge';
-import { formatDoseTextForForm, lookupMedicationOffline } from '../utils/medicationLookup';
+import {
+  formatDoseTextForForm,
+  lookupMedicationOffline,
+  normalizeAvailableForms,
+} from '../utils/medicationLookup';
+import {
+  filterAndDeduplicateCandidates,
+  inferHealthProfileOffline,
+  type HealthProfileInferenceResult,
+  type InferredConditionCandidate,
+} from '../utils/healthProfileInference';
 
 export function resolveApiUrl(path: string, apiBaseUrl?: string): string {
   const base = (apiBaseUrl || '').trim().replace(/\/+$/, '');
@@ -203,7 +213,12 @@ function buildContextSummary(db: AptetchkaDatabase, activeMember?: FamilyMember)
     (c) => !c.member_id || c.member_id === memberId,
   );
   const conditionLines = memberConditions.map(
-    (c) => `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''} [${c.status}]`,
+    (c) =>
+      `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''} [${c.status}]${
+        c.source === 'schedule_ai' && c.inferred_from
+          ? ` (по курсу: ${c.inferred_from})`
+          : ''
+      }`,
   );
 
   const computedAdvice = evaluateFullScheduleSafety({
@@ -382,7 +397,7 @@ export async function lookupMedicationByName(
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 12000);
     const res = await fetch(resolveApiUrl('/api/ai/lookup-medication', apiBaseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -392,17 +407,26 @@ export async function lookupMedicationByName(
     clearTimeout(timer);
     if (!res.ok) return offlineFallback;
     const data = (await res.json()) as Partial<MedicationLookupResult>;
+    const category = data.category === 'natural_remedy' ? 'natural_remedy' : 'medication';
     const form = data.form_type || offlineFallback.form_type;
+    const availableForms = normalizeAvailableForms(form, data.available_forms, category);
     const dosage = (data.dosage || offlineFallback.dosage).trim();
     const amount =
       typeof data.default_dose_amount === 'number' && data.default_dose_amount > 0
         ? data.default_dose_amount
         : offlineFallback.default_dose_amount;
+    const matchedByMeaning = Boolean(data.matched_by_meaning);
+    const resolvedName =
+      (data.name && data.name.trim().length >= 2)
+        ? data.name.trim()
+        : offlineFallback.name;
+
     return {
-      name: cleaned,
+      name: resolvedName,
       inn: data.inn || offlineFallback.inn,
-      category: data.category === 'natural_remedy' ? 'natural_remedy' : 'medication',
+      category,
       form_type: form,
+      available_forms: availableForms,
       dosage,
       dosage_options:
         Array.isArray(data.dosage_options) && data.dosage_options.length > 0
@@ -418,6 +442,8 @@ export async function lookupMedicationByName(
           ? data.quantity_in_pack
           : offlineFallback.quantity_in_pack,
       indications: data.indications || offlineFallback.indications,
+      preparation_note: data.preparation_note?.trim() || offlineFallback.preparation_note,
+      matched_by_meaning: matchedByMeaning,
       simple_guide: {
         purpose: data.simple_guide?.purpose || offlineFallback.simple_guide.purpose,
         with_food: data.simple_guide?.with_food || offlineFallback.simple_guide.with_food,
@@ -428,5 +454,121 @@ export async function lookupMedicationByName(
     };
   } catch {
     return offlineFallback;
+  }
+}
+
+export async function inferHealthProfileFromSchedule(
+  db: AptetchkaDatabase,
+  activeMember?: FamilyMember,
+): Promise<HealthProfileInferenceResult> {
+  const memberId = activeMember?.id || db.active_member_id;
+  const memberCourses = db.courses.filter(
+    (c) => c.is_active && (!c.member_id || c.member_id === memberId),
+  );
+  const memberDiary = db.health_diary.filter((d) => !d.member_id || d.member_id === memberId);
+  const existingConditions = (db.medical_conditions || []).filter(
+    (c) => !c.member_id || c.member_id === memberId,
+  );
+  const dismissedKeys = db.dismissed_ai_condition_keys || [];
+
+  const offlineResult = inferHealthProfileOffline({
+    courses: memberCourses,
+    medications: db.medications,
+    prescriptions: db.prescriptions,
+    diaryEntries: memberDiary,
+    existingConditions,
+    dismissedKeys,
+    member: activeMember,
+  });
+
+  if (
+    (memberCourses.length === 0 && memberDiary.length === 0) ||
+    !canReachBackend(db.settings.api_base_url)
+  ) {
+    return offlineResult;
+  }
+
+  try {
+    const coursesSummary = memberCourses
+      .map((c) => {
+        const med = db.medications.find((m) => m.id === c.medication_id);
+        if (!med) return null;
+        return `- ${med.name} (МНН: ${med.inn}, тип: ${med.category === 'natural_remedy' ? 'народное средство' : 'лекарство'}, доза: ${c.dose_text}, время: ${c.times.join(', ')}, показания: ${med.indications})`;
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const diarySummary = memberDiary
+      .slice(0, 8)
+      .map((d) =>
+        d.type === 'bp'
+          ? `- Давление: ${d.value_primary}/${d.value_secondary ?? '—'}${d.pulse ? `, пульс ${d.pulse}` : ''}`
+          : d.type === 'spo2'
+            ? `- SpO2: ${d.value_primary}%`
+            : d.type === 'temp'
+              ? `- Температура: ${d.value_primary} °C`
+              : `- Симптом: ${d.note}`,
+      )
+      .join('\n');
+
+    const existingSummary = [
+      ...existingConditions.map((c) => `- ${c.name}${c.icd_code ? ` (${c.icd_code})` : ''}`),
+      activeMember?.chronic_conditions ? `Текстом в профиле: ${activeMember.chronic_conditions}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const profileSummary = [
+      activeMember?.birth_year ? `Год рождения: ${activeMember.birth_year}` : '',
+      activeMember?.sex ? `Пол: ${activeMember.sex}` : '',
+      activeMember?.allergies ? `Аллергии: ${activeMember.allergies}` : '',
+      activeMember?.lifestyle_notes ? `Образ жизни: ${activeMember.lifestyle_notes}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const res = await fetch(resolveApiUrl('/api/ai/infer-health-profile', db.settings.api_base_url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        coursesSummary,
+        diarySummary,
+        existingConditions: existingSummary,
+        profileSummary,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return offlineResult;
+
+    const data = (await res.json()) as {
+      inferred_conditions?: InferredConditionCandidate[];
+      lifestyle_note_addition?: string;
+      care_focus_summary?: string;
+    };
+
+    const aiCandidates = Array.isArray(data.inferred_conditions)
+      ? data.inferred_conditions.filter((c) => c && typeof c.name === 'string' && (c.confidence ?? 1) >= 0.7)
+      : [];
+
+    // Merge AI candidates with offline high-confidence baseline, deduplicated strictly
+    const merged = filterAndDeduplicateCandidates({
+      candidates: [...aiCandidates, ...offlineResult.newConditions],
+      existingConditions,
+      dismissedKeys,
+      chronicConditionsText: activeMember?.chronic_conditions,
+    });
+
+    return {
+      newConditions: merged,
+      lifestyleNoteAddition:
+        data.lifestyle_note_addition?.trim() || offlineResult.lifestyleNoteAddition,
+      careFocusSummary: data.care_focus_summary?.trim() || offlineResult.careFocusSummary,
+      usedOffline: false,
+    };
+  } catch {
+    return offlineResult;
   }
 }

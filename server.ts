@@ -64,9 +64,15 @@ const BOX_SCAN_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Торговое название препарата' },
+          name: { type: 'string', description: 'Торговое название препарата или народного средства' },
           inn: { type: 'string', description: 'МНН на русском и латыни' },
+          category: { type: 'string', enum: ['medication', 'natural_remedy'] },
           dosage: { type: 'string', description: 'Дозировка, например 500 мг' },
+          dosage_options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '2-4 распространённые дозировки этого средства',
+          },
           form_type: {
             type: 'string',
             enum: [
@@ -82,11 +88,38 @@ const BOX_SCAN_SCHEMA = {
               'sachet',
               'ampoule',
               'patch',
+              'herbs',
+              'infusion',
+              'food_remedy',
             ],
+          },
+          available_forms: {
+            type: 'array',
+            items: {
+              type: 'string',
+              enum: [
+                'tablet_round',
+                'tablet_oval',
+                'capsule',
+                'effervescent',
+                'drops',
+                'syrup',
+                'spray',
+                'ointment',
+                'inhaler',
+                'sachet',
+                'ampoule',
+                'patch',
+                'herbs',
+                'infusion',
+                'food_remedy',
+              ],
+            },
+            description: 'Все реальные аптечные формы выпуска этого средства (начиная с form_type)',
           },
           suggested_color: { type: 'string', description: 'HEX цвет таблетки или упаковки' },
           quantity_in_pack: { type: 'integer' },
-          unit: { type: 'string', description: 'табл., капс., мл, доз, шт.' },
+          unit: { type: 'string', description: 'табл., капс., мл, доз, шт., пак., стак.' },
           expiry_date: { type: 'string', description: 'YYYY-MM-DD или пустая строка если не видно' },
           indications: { type: 'string', description: 'Кратко от чего (симптомы)' },
           simple_guide: {
@@ -106,6 +139,7 @@ const BOX_SCAN_SCHEMA = {
           'inn',
           'dosage',
           'form_type',
+          'available_forms',
           'suggested_color',
           'quantity_in_pack',
           'unit',
@@ -293,7 +327,7 @@ app.post('/api/ai/scan-box', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
     res.status(503).json({
-      error: 'ИИ-сервис не настроен на сервере. Включите Демо-режим для проверки без подключения.',
+      error: 'Сервис распознавания временно недоступен.',
       code: 'AI_UNAVAILABLE',
     });
     return;
@@ -320,14 +354,14 @@ app.post('/api/ai/scan-box', async (req, res) => {
 
     inputParts.push({
       type: 'text',
-      text: 'Распознай лекарственный препарат по фото (или серии кадров с разных сторон коробки/блистера). Объедини название, действующее вещество (МНН), дозировку, количество в упаковке и срок годности (если виден на торце/блистере в формате YYYY-MM-DD, если нет — пустая строка). Ответь строго в JSON по схеме на русском языке. Без эмодзи.',
+      text: 'Распознай лекарственный препарат или народное/травяное средство по фото (или серии кадров с разных сторон коробки/блистера/баночки). Объедини название, действующее вещество (МНН), категорию (medication или natural_remedy), текущую форму (form_type), ВСЕ реальные доступные формы выпуска этого средства (available_forms, 2–4 варианта), дозировку и популярные дозировки (dosage_options), количество в упаковке и срок годности (YYYY-MM-DD, если виден, иначе пустая строка). Ответь строго в JSON по схеме на русском языке. Без эмодзи.',
     });
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       input: inputParts,
       system_instruction:
-        `${CLINICAL_EXPERT_BASE} Твоя задача — точно распознать лекарственный препарат на упаковке/блистере, указать корректное МНН (на русском и латыни), реальную форму выпуска, дозировку и клинически точную, но простую памятку из 4 блоков.`,
+        `${CLINICAL_EXPERT_BASE} Твоя задача — точно распознать лекарство или натуральное/травяное средство на упаковке/блистере, указать корректное МНН (на русском и латыни), реальную форму выпуска, список доступных форм выпуска (available_forms), дозировку и клинически точную, но простую памятку из 4 блоков.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -349,7 +383,7 @@ app.post('/api/ai/scan-prescription', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
     res.status(503).json({
-      error: 'ИИ-сервис не настроен на сервере. Включите Демо-режим для проверки рецепта.',
+      error: 'Сервис распознавания рецептов временно недоступен.',
       code: 'AI_UNAVAILABLE',
     });
     return;
@@ -395,7 +429,7 @@ app.post('/api/ai/chat', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
     res.status(503).json({
-      error: 'ИИ-сервис не настроен на сервере. Переключитесь в Демо-режим.',
+      error: 'Сервис помощника временно недоступен.',
       code: 'AI_UNAVAILABLE',
     });
     return;
@@ -445,7 +479,7 @@ app.post('/api/ai/chat', async (req, res) => {
 
 app.post('/api/ai/tts', async (req, res) => {
   if (!audioAi) {
-    res.status(503).json({ error: 'ИИ-озвучка недоступна на сервере.', code: 'AI_UNAVAILABLE' });
+    res.status(503).json({ error: 'Голосовой сервис временно недоступен.', code: 'AI_UNAVAILABLE' });
     return;
   }
 
@@ -525,7 +559,7 @@ app.post('/api/ai/extract-diagnoses', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
     res.status(503).json({
-      error: 'ИИ-сервис не настроен на сервере. Используется локальное распознавание.',
+      error: 'Используется локальное распознавание.',
       code: 'AI_UNAVAILABLE',
     });
     return;
@@ -579,7 +613,7 @@ app.post('/api/ai/extract-diagnoses', async (req, res) => {
 
 app.post('/api/ai/transcribe', async (req, res) => {
   if (!audioAi) {
-    res.status(503).json({ error: 'ИИ-распознавание речи недоступно на сервере.', code: 'AI_UNAVAILABLE' });
+    res.status(503).json({ error: 'Распознавание речи временно недоступно.', code: 'AI_UNAVAILABLE' });
     return;
   }
 
@@ -647,7 +681,7 @@ app.post('/api/care/telegram-alert', async (req, res) => {
 const MEDICATION_LOOKUP_SCHEMA = {
   type: 'object',
   properties: {
-    name: { type: 'string', description: 'Название лекарства или натурального средства' },
+    name: { type: 'string', description: 'Каноническое название лекарства или натурального средства на русском языке' },
     inn: { type: 'string', description: 'Действующее вещество (МНН) на русском и латыни' },
     category: { type: 'string', enum: ['medication', 'natural_remedy'] },
     form_type: {
@@ -670,13 +704,37 @@ const MEDICATION_LOOKUP_SCHEMA = {
         'food_remedy',
       ],
     },
+    available_forms: {
+      type: 'array',
+      items: {
+        type: 'string',
+        enum: [
+          'tablet_round',
+          'tablet_oval',
+          'capsule',
+          'effervescent',
+          'drops',
+          'syrup',
+          'spray',
+          'ointment',
+          'inhaler',
+          'sachet',
+          'ampoule',
+          'patch',
+          'herbs',
+          'infusion',
+          'food_remedy',
+        ],
+      },
+      description: 'Все реальные доступные формы выпуска этого лекарства или средства (2-5 вариантов, первым идёт form_type)',
+    },
     dosage: { type: 'string', description: 'Типовая дозировка, например 5 мг или 500 мг или 5 мл' },
     dosage_options: {
       type: 'array',
       items: { type: 'string' },
       description: 'Список распространённых дозировок (2-4 варианта)',
     },
-    unit: { type: 'string', description: 'Единица измерения (табл., капс., кап., мл, доз, пак., стак.)' },
+    unit: { type: 'string', description: 'Единица измерения (табл., капс., кап., мл, доз, пак., стак., ст. л., нанес.)' },
     default_dose_amount: { type: 'number', description: 'Обычное количество на 1 приём (число)' },
     meal_relation: {
       type: 'string',
@@ -685,6 +743,8 @@ const MEDICATION_LOOKUP_SCHEMA = {
     suggested_color: { type: 'string', description: 'HEX цвет таблетки или упаковки' },
     quantity_in_pack: { type: 'integer', description: 'Обычное количество в упаковке' },
     indications: { type: 'string', description: 'Кратко от чего применяется' },
+    preparation_note: { type: 'string', description: 'Способ приготовления/заваривания для народных средств или пустая строка' },
+    matched_by_meaning: { type: 'boolean', description: 'true если пользователь ввёл симптом/описание по смыслу, а не точное название' },
     simple_guide: {
       type: 'object',
       properties: {
@@ -701,6 +761,7 @@ const MEDICATION_LOOKUP_SCHEMA = {
     'inn',
     'category',
     'form_type',
+    'available_forms',
     'dosage',
     'dosage_options',
     'unit',
@@ -709,6 +770,7 @@ const MEDICATION_LOOKUP_SCHEMA = {
     'suggested_color',
     'quantity_in_pack',
     'indications',
+    'matched_by_meaning',
     'simple_guide',
   ],
 };
@@ -717,14 +779,14 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
   const ai = getAiClient();
   if (!ai) {
     res.status(503).json({
-      error: 'ИИ-сервис недоступен, используется встроенный справочник.',
+      error: 'Используется встроенный справочник.',
       code: 'AI_UNAVAILABLE',
     });
     return;
   }
 
   try {
-    const query = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
+    const query = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 140) : '';
     if (!query || query.length < 2) {
       res.status(400).json({ error: 'Введите название препарата (минимум 2 символа).' });
       return;
@@ -732,14 +794,18 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
-      input: `Определи характеристики средства по названию: «${query}». Укажи действующее вещество (МНН), лекарственную форму (form_type), типовую дозировку и 2–4 популярные дозировки, подходящую единицу измерения (табл., капс., кап., мл, доз, пак., стак.), обычное количество на 1 приём, отношение к еде и краткую понятную подсказку (simple_guide). Если это народное средство (чай с мёдом, ромашка, семена льна и т.п.), ставь category = natural_remedy. Ответь строго в JSON по схеме, на русском языке, без эмодзи.`,
+      input: `Пользователь ввёл запрос для добавления в домашнюю аптечку: «${query}». Это может быть: (а) торговое или МНН название лекарства (возможно с опечаткой), (б) народное/травяное средство или напиток (например: чай с мёдом, ромашка, семена льна, шиповник, чеснок), либо (в) описание по смыслу/симптому (например: «от головы», «от кашля», «от изжоги», «успокоительное на ночь», «от насморка»).
+1. Если введено описание по смыслу — подбери наиболее стандартное, безопасное и популярное средство, запиши его понятное название в поле name и поставь matched_by_meaning = true. Если введено название лекарства или народного средства — нормализуй написание (исправь опечатки) в name и поставь matched_by_meaning = false.
+2. Определи категорию (medication или natural_remedy), основную форму выпуска (form_type) и ОБЯЗАТЕЛЬНО перечисли все реальные доступные формы выпуска этого средства в available_forms (2–5 вариантов, например для Нурофена: tablet_oval, capsule, syrup, ointment; для Парацетамола: tablet_round, effervescent, syrup, sachet; для Ромашки: infusion, herbs, sachet).
+3. Укажи действующее вещество (МНН), типовую дозировку, 2–4 популярные дозировки (dosage_options), единицу измерения, обычное количество на 1 приём, отношение к еде, preparation_note (для народных средств) и клинически точную, понятную памятку (simple_guide). Ответь строго в JSON по схеме на русском языке, без эмодзи.`,
       system_instruction:
-        `${CLINICAL_EXPERT_BASE} Ты клинико-фармакологический справочник Aptechka. Определяй точное МНН, реальные дозировки, аптечные формы выпуска, единицы измерения, связь с приёмом пищи и клинически грамотную, понятную памятку для лекарств и натуральных/народных средств.`,
+        `${CLINICAL_EXPERT_BASE} Ты интеллектуальный клинико-фармакологический справочник Aptechka. Ты отлично понимаешь как аптечные препараты, так и народные средства, исправляешь опечатки, понимаешь запросы по смыслу/симптомам и всегда указываешь все реальные доступные формы выпуска (available_forms) и дозировки.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
         schema: MEDICATION_LOOKUP_SCHEMA,
       },
+      generation_config: { thinking_level: 'minimal' },
       store: false,
     });
 
@@ -747,6 +813,99 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
     res.json(JSON.parse(raw));
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Ошибка определения препарата';
+    res.status(502).json({ error: message });
+  }
+});
+
+const HEALTH_PROFILE_INFERENCE_SCHEMA = {
+  type: 'object',
+  properties: {
+    inferred_conditions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Аккуратное клиническое название особенности здоровья на русском языке' },
+          icd_code: { type: 'string', description: 'Код МКБ-10 (например I10, E78, K29, E11)' },
+          status: { type: 'string', enum: ['chronic', 'active', 'remission', 'past'] },
+          notes: { type: 'string', description: 'Короткое бережное пояснение: по какому курсу определено и на что обратить внимание (без упоминания слов ИИ или алгоритм)' },
+          inferred_from: { type: 'string', description: 'Название курса или лекарства, по которому сделан вывод' },
+          confidence: { type: 'number' },
+        },
+        required: ['name', 'status', 'notes', 'inferred_from', 'confidence'],
+      },
+    },
+    lifestyle_note_addition: {
+      type: 'string',
+      description: 'Краткая дополнительная заметка об образе жизни/регулярных народных средствах из расписания (или пустая строка)',
+    },
+    care_focus_summary: {
+      type: 'string',
+      description: '1 короткое спокойное предложение о главных направлениях наблюдения здоровья (без упоминания слов ИИ или алгоритм)',
+    },
+  },
+  required: ['inferred_conditions'],
+};
+
+app.post('/api/ai/infer-health-profile', async (req, res) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Используется локальный анализ расписания.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  try {
+    const coursesSummary = typeof req.body?.coursesSummary === 'string' ? req.body.coursesSummary.trim() : '';
+    const diarySummary = typeof req.body?.diarySummary === 'string' ? req.body.diarySummary.trim() : '';
+    const existingConditions = typeof req.body?.existingConditions === 'string' ? req.body.existingConditions.trim() : '';
+    const profileSummary = typeof req.body?.profileSummary === 'string' ? req.body.profileSummary.trim() : '';
+
+    if (!coursesSummary && !diarySummary) {
+      res.json({ inferred_conditions: [], lifestyle_note_addition: '', care_focus_summary: '' });
+      return;
+    }
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Проанализируй активные курсы приёма и показатели здоровья пользователя, чтобы аккуратно дополнить его медицинскую карту (вкладку «Здоровье»).
+
+Профиль пользователя:
+${profileSummary || 'Не заполнен'}
+
+Уже указанные особенности и диагнозы (НЕ ДУБЛИРУЙ их!):
+${existingConditions || 'Пока не указаны'}
+
+Активное расписание лекарств и народных средств:
+${coursesSummary || 'Нет активных курсов'}
+
+Недавние записи дневника самочувствия:
+${diarySummary || 'Нет записей'}
+
+ПРАВИЛА АККУРАТНОГО ЗАПОЛНЕНИЯ:
+1. Предлагай ТОЛЬКО клинически очевидные, хорошо обоснованные направления наблюдения, прямо следующие из регулярных курсов (например: статины -> контроль холестерина / дислипидемия E78; ингибиторы протонной помпы -> чувствительный желудок / защита слизистой K29; антигипертензивные -> контроль давления / гипертензия I10; антиагреганты/антикоагулянты -> сердечно-сосудистая профилактика I25; метформин -> контроль сахара крови E11; левотироксин -> поддержка щитовидной железы E03; ингаляторы -> поддержка дыхания J45).
+2. НЕ выдумывай тяжёлые диагнозы из случайных витаминов, обезболивающих или чаёв.
+3. НЕ дублируй то, что уже есть в списке существующих диагнозов (ни по смыслу, ни по МКБ-10).
+4. Формулируй бережно, уважительно, с пометкой в notes, по какому именно препарату сделано предположение и что его стоит подтвердить с врачом. НИКОГДА не используй в ответах слова «ИИ», «искусственный интеллект», «нейросеть» или «алгоритм».
+5. Если в расписании есть регулярные народные средства (чай с мёдом, семена льна, травы), кратко отрази их в lifestyle_note_addition (только если этого ещё нет в профиле).
+Ответь строго в JSON по схеме на русском языке без эмодзи.`,
+      system_instruction:
+        `${CLINICAL_EXPERT_BASE} Ты клинический аналитик медицинской карты Aptechka. Твоя задача — деликатно и профессионально структурировать направления здоровья на основе действующих курсов приёма, не допуская дубликатов и гипердиагностики.`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: HEALTH_PROFILE_INFERENCE_SCHEMA,
+      },
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim() || '{"inferred_conditions":[]}';
+    res.json(JSON.parse(raw));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка анализа медкарты';
     res.status(502).json({ error: message });
   }
 });

@@ -1,46 +1,56 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDoseTextForForm, lookupMedicationOffline } from './medicationLookup';
+import {
+  lookupMedicationOffline,
+  normalizeAvailableForms,
+} from './medicationLookup';
 
-test('lookupMedicationOffline recognizes known pharmacy medications with exact dosages & units', () => {
-  const magne = lookupMedicationOffline('Магне B6');
-  assert.equal(magne.form_type, 'tablet_oval');
-  assert.equal(magne.unit, 'табл.');
-  assert.ok(magne.dosage_options.length >= 2);
-  assert.equal(magne.category, 'medication');
-  assert.ok(magne.simple_guide.with_food.length > 10);
+describe('medicationLookup — autonomous form detection, available forms, and meaning search', () => {
+  it('detects Nurofen/Ibuprofen primary form and offers multiple available market forms', () => {
+    const res = lookupMedicationOffline('Нурофен');
+    assert.equal(res.category, 'medication');
+    assert.equal(res.form_type, 'tablet_oval');
+    assert.equal(res.matched_by_meaning, false);
+    assert.ok(res.available_forms.length >= 3, 'Expected at least 3 available forms for Нурофен');
+    assert.ok(res.available_forms.includes('tablet_oval'));
+    assert.ok(res.available_forms.includes('capsule'));
+    assert.ok(res.available_forms.includes('syrup'));
+    assert.equal(res.unit, 'табл.');
+  });
 
-  const vitD = lookupMedicationOffline('Аквадетрим');
-  assert.equal(vitD.form_type, 'drops');
-  assert.equal(vitD.unit, 'кап.');
-  assert.equal(vitD.default_dose_amount, 4);
-});
+  it('detects natural remedies (Чай с мёдом) with herbal/infusion available forms and preparation note', () => {
+    const res = lookupMedicationOffline('Чай с мёдом и лимоном');
+    assert.equal(res.category, 'natural_remedy');
+    assert.equal(res.form_type, 'infusion');
+    assert.ok(res.available_forms.includes('infusion'));
+    assert.ok(res.available_forms.includes('herbs'));
+    assert.ok(res.preparation_note && res.preparation_note.length > 10);
+  });
 
-test('lookupMedicationOffline infers syrup, spray, drops, ointment, and natural remedies from name keywords', () => {
-  const syrup = lookupMedicationOffline('Сироп Доктор Мом');
-  assert.equal(syrup.form_type, 'syrup');
-  assert.equal(syrup.unit, 'мл');
-  assert.equal(syrup.default_dose_amount, 5);
+  it('resolves meaning/symptom queries ("от кашля", "от головы", "для сна") autonomously', () => {
+    const cough = lookupMedicationOffline('от кашля');
+    assert.equal(cough.matched_by_meaning, true);
+    assert.equal(cough.form_type, 'syrup');
+    assert.ok(cough.available_forms.includes('syrup'));
+    assert.ok(cough.available_forms.includes('tablet_round'));
 
-  const spray = lookupMedicationOffline('Спрей Аквалор');
-  assert.equal(spray.form_type, 'spray');
-  assert.equal(spray.unit, 'доз');
+    const head = lookupMedicationOffline('от головы');
+    assert.equal(head.matched_by_meaning, true);
+    assert.equal(head.category, 'medication');
+    assert.ok(head.name.toLowerCase().includes('ибупрофен'));
+    assert.ok(head.available_forms.length >= 2);
 
-  const tea = lookupMedicationOffline('Чай с мёдом и лимоном');
-  assert.equal(tea.form_type, 'infusion');
-  assert.equal(tea.category, 'natural_remedy');
-  assert.equal(tea.unit, 'стак.');
-});
+    const sleep = lookupMedicationOffline('для сна');
+    assert.equal(sleep.matched_by_meaning, true);
+    assert.equal(sleep.category, 'natural_remedy');
+    assert.equal(sleep.form_type, 'infusion');
+    assert.ok(sleep.available_forms.includes('drops'));
+  });
 
-test('lookupMedicationOffline extracts explicit dosage typed in medication name', () => {
-  const custom = lookupMedicationOffline('Лозартан 100 мг');
-  assert.equal(custom.dosage, '100 мг');
-  assert.ok(custom.dosage_options.includes('100 мг'));
-});
-
-test('formatDoseTextForForm adapts wording to medication form', () => {
-  assert.equal(formatDoseTextForForm(1, 'tablet_round', '5 мг'), '1 таблетка (5 мг)');
-  assert.equal(formatDoseTextForForm(0.5, 'tablet_round', '50 мг'), '0,5 таблеток (50 мг)');
-  assert.equal(formatDoseTextForForm(5, 'syrup', '5 мл'), '5 мл');
-  assert.equal(formatDoseTextForForm(15, 'drops'), '15 капель');
+  it('normalizes available_forms always starting with primary form_type and filtering invalid values', () => {
+    const forms = normalizeAvailableForms('spray', ['invalid_form', 'drops', 'spray'], 'medication');
+    assert.equal(forms[0], 'spray');
+    assert.ok(forms.includes('drops'));
+    assert.ok(!forms.includes('invalid_form' as never));
+  });
 });

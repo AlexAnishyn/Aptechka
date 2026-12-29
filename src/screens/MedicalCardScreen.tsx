@@ -10,6 +10,7 @@ import {
   Mic,
   MicOff,
   Plus,
+  RefreshCw,
   Sparkles,
   Stethoscope,
   Trash2,
@@ -40,6 +41,8 @@ import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/v
 interface MedicalCardScreenProps {
   db: AptetchkaDatabase;
   activeMember: FamilyMember;
+  aiSyncingHealth?: boolean;
+  aiCareFocusSummary?: string;
   onUpdateMember: (memberId: string, patch: Partial<FamilyMember>) => void;
   onAddConditions: (
     memberId: string,
@@ -47,6 +50,8 @@ interface MedicalCardScreenProps {
     newAllergies?: string[],
   ) => void;
   onUpdateConditionStatus: (conditionId: string, status: ConditionStatus) => void;
+  onConfirmAiCondition?: (conditionId: string) => void;
+  onRefreshAiHealthProfile?: () => Promise<number>;
   onDeleteCondition: (conditionId: string) => void;
 }
 
@@ -75,14 +80,19 @@ const SOURCE_LABELS: Record<ConditionSource, string> = {
   document_photo: 'Из выписки / справки',
   prescription: 'Из рецепта врача',
   diary: 'Из дневника',
+  schedule_ai: 'По активным курсам',
 };
 
 export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
   db,
   activeMember,
+  aiSyncingHealth = false,
+  aiCareFocusSummary,
   onUpdateMember,
   onAddConditions,
   onUpdateConditionStatus,
+  onConfirmAiCondition,
+  onRefreshAiHealthProfile,
   onDeleteCondition,
 }) => {
   const [editingPassport, setEditingPassport] = useState(false);
@@ -159,18 +169,24 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
       .map((c) => db.medications.find((m) => m.id === c.medication_id))
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
 
-    return suggestDiagnosesFromMemberHistory({
+    const rawSuggestions = suggestDiagnosesFromMemberHistory({
       existingConditions: memberConditions,
       chronicText: activeMember.chronic_conditions,
       prescriptions: memberRx,
       diaryEntries: memberDiary,
       activeMedications: activeMeds,
     });
+    const dismissedSet = new Set(db.dismissed_ai_condition_keys || []);
+    return rawSuggestions.filter((s) => {
+      const icd = (s.icd_code || '').trim().toUpperCase().split('.')[0];
+      return !(icd && dismissedSet.has(`icd:${icd}`));
+    });
   }, [
     db.prescriptions,
     db.health_diary,
     db.courses,
     db.medications,
+    db.dismissed_ai_condition_keys,
     activeMember.id,
     activeMember.chronic_conditions,
     memberConditions,
@@ -189,7 +205,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
       lifestyle_notes: passportDraft.lifestyle_notes.trim(),
     });
     setEditingPassport(false);
-    setFeedbackMsg('Личный профиль сохранён — помощник уже учитывает обновлённые данные.');
+    setFeedbackMsg('Профиль сохранён.');
   };
 
   const handleVoiceDictate = () => {
@@ -351,7 +367,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
             Здоровье и профиль
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Один личный профиль и ваши особенности здоровья — чтобы помощник общался с вами бережно и давал точные советы.
+            Личные данные, аллергии и особенности здоровья
           </p>
         </div>
         <button
@@ -391,7 +407,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   </h2>
                 </div>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Базовые данные для ИИ-помощника и проверок
+                  Основные данные
                 </p>
               </div>
               <button
@@ -509,7 +525,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                 </div>
                 <div>
                   <label htmlFor="mc-lifestyle" className="block text-xs text-[var(--text-secondary)] mb-1">
-                    Привычки и образ жизни (для советов ИИ)
+                    Привычки и образ жизни
                   </label>
                   <textarea
                     id="mc-lifestyle"
@@ -588,7 +604,7 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     Привычки и образ жизни
                   </p>
                   <p className="text-[var(--text-primary)] mt-1 leading-snug">
-                    {activeMember.lifestyle_notes || 'Не заполнено — нажмите «Изменить», чтобы ИИ давал более точные советы.'}
+                    {activeMember.lifestyle_notes || 'Не заполнено'}
                   </p>
                 </div>
               </div>
@@ -826,18 +842,50 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                   Особенности здоровья и наблюдения ({memberConditions.length})
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Каждая запись учитывается в подсказках помощника, проверке совместимости и сводке для врача.
+                  Учитываются при проверке совместимости препаратов и составлении рекомендаций
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowManualForm((v) => !v)}
-                className="app-btn min-h-[42px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4 text-[var(--accent-text)]" />
-                <span>Добавить вручную</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onRefreshAiHealthProfile && (
+                  <button
+                    type="button"
+                    disabled={aiSyncingHealth}
+                    onClick={async () => {
+                      const added = await onRefreshAiHealthProfile();
+                      setFeedbackMsg(
+                        added > 0
+                          ? `Карта обновлена по активным курсам (добавлено записей: ${added}).`
+                          : 'Карта здоровья актуальна по вашим активным курсам.',
+                      );
+                    }}
+                    data-tone="violet"
+                    className="btn-glow app-btn min-h-[42px] px-3.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs sm:text-sm font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {aiSyncingHealth ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4" />
+                    )}
+                    <span>{aiSyncingHealth ? 'Обновление...' : 'Обновить по курсам'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowManualForm((v) => !v)}
+                  className="app-btn min-h-[42px] px-4 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4 text-[var(--accent-text)]" />
+                  <span>Добавить вручную</span>
+                </button>
+              </div>
             </div>
+
+            {aiCareFocusSummary && (
+              <div className="app-card-inner bg-[var(--accent-soft)] border-[var(--accent-border)] px-3.5 py-2.5 flex items-start gap-2 text-xs sm:text-sm text-[var(--accent-text)]">
+                <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{aiCareFocusSummary}</span>
+              </div>
+            )}
 
             {showManualForm && (
               <form
@@ -975,10 +1023,15 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                          {SOURCE_LABELS[cond.source]}
-                          {cond.doctor_info ? ` · ${cond.doctor_info}` : ''}
-                          {cond.diagnosed_date ? ` · ${cond.diagnosed_date}` : ''}
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{SOURCE_LABELS[cond.source]}</span>
+                          {cond.inferred_from && (
+                            <span className="font-semibold text-[var(--accent-text)]">
+                              · по курсу: {cond.inferred_from}
+                            </span>
+                          )}
+                          {cond.doctor_info ? <span>· {cond.doctor_info}</span> : null}
+                          {cond.diagnosed_date ? <span>· {cond.diagnosed_date}</span> : null}
                         </p>
                       </div>
                       <button
@@ -996,21 +1049,38 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-soft)]">
-                      <span className="text-xs font-medium text-[var(--text-secondary)]">Статус:</span>
-                      <select
-                        aria-label={`Статус диагноза ${cond.name}`}
-                        value={cond.status}
-                        onChange={(e) =>
-                          onUpdateConditionStatus(cond.id, e.target.value as ConditionStatus)
-                        }
-                        className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
-                      >
-                        {(Object.keys(CONDITION_STATUS_LABELS) as ConditionStatus[]).map((st) => (
-                          <option key={st} value={st}>
-                            {CONDITION_STATUS_LABELS[st]}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[var(--text-secondary)]">Статус:</span>
+                        <select
+                          aria-label={`Статус диагноза ${cond.name}`}
+                          value={cond.status}
+                          onChange={(e) =>
+                            onUpdateConditionStatus(cond.id, e.target.value as ConditionStatus)
+                          }
+                          className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)]"
+                        >
+                          {(Object.keys(CONDITION_STATUS_LABELS) as ConditionStatus[]).map((st) => (
+                            <option key={st} value={st}>
+                              {CONDITION_STATUS_LABELS[st]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {cond.ai_inferred && onConfirmAiCondition && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConfirmAiCondition(cond.id);
+                            setFeedbackMsg(`Запись «${cond.name}» подтверждена в вашей медкарте.`);
+                          }}
+                          data-tone="emerald"
+                          className="btn-glow min-h-[36px] px-3 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Подтвердить</span>
+                        </button>
+                      )}
                     </div>
                   </article>
                 ))}

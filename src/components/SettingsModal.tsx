@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
-  Database,
   ExternalLink,
   FolderOpen,
   HeartHandshake,
@@ -34,7 +33,6 @@ import type {
 } from '../types/models';
 import { parseImportedDatabaseJson } from '../data/localDb';
 import { speakRussian, VOICE_PRESETS } from '../utils/voiceUtils';
-import { clearTtsCache, getTtsCacheCount } from '../utils/ttsCache';
 import {
   ACCESS_LEVEL_LABELS,
   buildSharedSnapshotForRelative,
@@ -176,7 +174,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     id: VoicePresetId;
     phase: 'loading' | 'playing';
   } | null>(null);
-  const [ttsCacheCount, setTtsCacheCount] = useState<number>(0);
 
   // Safe-folder automatic backup state
   const [backupInfo, setBackupInfo] = useState<AutoBackupStatus | null>(autoBackupStatus || null);
@@ -199,10 +196,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [syncingShareId, setSyncingShareId] = useState<string | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joiningCode, setJoiningCode] = useState(false);
-
-  useEffect(() => {
-    getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -344,21 +337,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         apiBaseUrl: settings.api_base_url,
         onStart: () => {
           setVoiceTestState({ id: chosen, phase: 'playing' });
-          getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
         },
         onEnd: () => {
           setVoiceTestState((cur) => (cur?.id === chosen ? null : cur));
-          getTtsCacheCount().then(setTtsCacheCount).catch(() => {});
         },
       },
     ).catch(() => {
       setVoiceTestState((cur) => (cur?.id === chosen ? null : cur));
     });
-  };
-
-  const handleClearTtsCache = async () => {
-    await clearTtsCache();
-    setTtsCacheCount(0);
   };
 
   const handleSaveBackupNow = async () => {
@@ -371,10 +357,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onAutoBackupUpdated?.(saved);
       setImportStatus({
         ok: true,
-        text: `Копия сохранена в безопасную папку: ${saved.latestFileName} (${formatBackupBytes(saved.sizeBytes)}).`,
+        text: `Копия сохранена (${formatBackupBytes(saved.sizeBytes)}).`,
       });
     } else {
-      setImportStatus({ ok: false, text: 'Не удалось записать автобэкап в файловую систему.' });
+      setImportStatus({ ok: false, text: 'Не удалось сохранить копию.' });
     }
   };
 
@@ -394,24 +380,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         files: res.files,
         locationKind: prev?.locationKind || 'safe_server_folder',
       }));
-      setImportStatus({
-        ok: true,
-        text: res.openedExternally
-          ? `Папка открыта в проводнике: ${res.folderPath}`
-          : `Папка безопасных бэкапов: ${res.folderPath}`,
-      });
+      setImportStatus(null);
     } else {
       setImportStatus({ ok: false, text: res.error });
-    }
-  };
-
-  const handleCopyBackupPath = async () => {
-    const pathToCopy = backupInfo?.folderPath || '~/.aptechka-backups';
-    try {
-      await navigator.clipboard.writeText(pathToCopy);
-      setImportStatus({ ok: true, text: `Путь к папке скопирован: ${pathToCopy}` });
-    } catch {
-      setImportStatus({ ok: true, text: `Путь к папке: ${pathToCopy}` });
     }
   };
 
@@ -423,7 +394,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setChosenLocalFolder(res.folderName);
       setImportStatus({
         ok: true,
-        text: `Дополнительное автосохранение подключено к папке «${res.folderName}».`,
+        text: `Выбрана папка «${res.folderName}».`,
       });
     } else {
       setImportStatus({ ok: false, text: res.error });
@@ -501,7 +472,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Настройки
             </h2>
             <p className="text-sm text-[var(--text-secondary)]">
-              Оформление, голос, контакты помощи и резервные копии. Личные данные меняются во вкладке «Здоровье».
+              Оформление, голос, контакты и резервные копии
             </p>
           </div>
           <button
@@ -613,7 +584,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Выбор голоса озвучки ({VOICE_PRESETS.length} голосов)
                 </p>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Естественная озвучка работает онлайн и автоматически переходит в офлайн-резерв без сети. Нажмите «Проба» для прослушивания.
+                  Нажмите «Проба», чтобы прослушать голос
                 </p>
               </div>
 
@@ -711,23 +682,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-soft)] text-xs text-[var(--text-secondary)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Database className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                  <span>
-                    Офлайн-кэш голосов в памяти: <strong className="text-[var(--text-primary)]">{ttsCacheCount}</strong> фраз
-                  </span>
-                </span>
-                {ttsCacheCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearTtsCache}
-                    className="text-xs font-semibold text-[var(--danger-text)] hover:underline"
-                  >
-                    Очистить кэш
-                  </button>
-                )}
-              </div>
             </div>
 
           </div>
@@ -775,11 +729,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </h3>
           </div>
           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Экстренный номер определяется автоматически по стране (IP
+            Экстренный номер по региону:{' '}
             {detectedEmergency?.countryName && detectedEmergency.countryName !== 'Международный'
-              ? `: ${detectedEmergency.countryName} — ${detectedEmergency.emergencyNumber}`
-              : ': 112'}
-            ). Укажите телефон близкого — Telegram, WhatsApp и Viber подключатся по нему автоматически.
+              ? `${detectedEmergency.countryName} — ${detectedEmergency.emergencyNumber}`
+              : '112'}
+            .
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -823,7 +777,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="flex flex-col">
               <label htmlFor="emergency-phone" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                Экстренный номер (пусто = авто по IP)
+                Экстренный номер
               </label>
               <input
                 id="emergency-phone"
@@ -883,15 +837,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {messengerLinks.isValid ? (
+          {messengerLinks.isValid && (
             <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                   <MessageCircle className="w-4 h-4 text-[var(--accent-text)]" />
-                  <span>Авто-мессенджеры для номера {messengerLinks.formattedIntl}</span>
-                </span>
-                <span className="text-[11px] text-[var(--text-secondary)]">
-                  Нажмите, чтобы сразу написать
+                  <span>Написать на {messengerLinks.formattedIntl}</span>
                 </span>
               </div>
 
@@ -925,10 +876,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </a>
               </div>
             </div>
-          ) : (
-            <p className="text-xs text-[var(--text-secondary)]">
-              Введите телефон близкого выше, чтобы появились быстрые кнопки Telegram, WhatsApp и Viber.
-            </p>
           )}
 
           <div className="flex flex-wrap gap-2.5">
@@ -972,11 +919,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <Users className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Доступ для близких (у кого есть Aptechka)
+              Доступ для близких
             </h3>
           </div>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-            Добавьте родственников и задайте точные права на каждый раздел: скрыть, только просмотр или просмотр + редактирование. Они увидят ваш профиль по коду доступа.
+            Выберите, какие разделы могут просматривать или редактировать родственники по коду доступа.
           </p>
 
           {/* Add new relative form */}
@@ -1188,56 +1135,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 5. Automatic Safe-Folder Filesystem Backup */}
+        {/* 5. Backup & Restore */}
         <section className="space-y-3.5 pt-2 border-t border-[var(--border-soft)]">
-          <div className="flex items-center gap-2 text-[var(--accent-text)]">
-            <ShieldCheck className="w-5 h-5" />
-            <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
-              Автобэкап в безопасную папку
-            </h3>
-          </div>
-          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-            Аптечка, курсы и профиль сохраняются автоматически в отдельную защищённую папку файловой системы (не в «Загрузки»). Вы всегда можете открыть папку или восстановить любую копию.
-          </p>
-
-          <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                Защищённая папка хранения:
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[var(--accent-text)]">
+              <ShieldCheck className="w-5 h-5" />
+              <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
+                Резервное копирование
+              </h3>
+            </div>
+            {backupInfo?.savedAt && (
+              <span className="text-xs font-medium text-[var(--text-secondary)]">
+                Последняя копия:{' '}
+                {new Date(backupInfo.savedAt).toLocaleString('ru-RU', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
               </span>
-              {backupInfo?.savedAt && (
-                <span className="text-xs font-medium text-[var(--accent-text)]">
-                  Обновлено: {new Date(backupInfo.savedAt).toLocaleString('ru-RU', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  · {formatBackupBytes(backupInfo.sizeBytes)}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]">
-              <code className="text-xs font-mono-num text-[var(--text-primary)] truncate">
-                {backupInfo?.folderPath || '~/.aptechka-backups'}
-              </code>
-              <button
-                type="button"
-                onClick={handleCopyBackupPath}
-                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0"
-              >
-                <Copy className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                <span>Копировать путь</span>
-              </button>
-            </div>
-
-            {chosenLocalFolder && (
-              <p className="text-xs font-medium text-[var(--accent-text)]">
-                Дополнительная папка на ПК: {chosenLocalFolder}
-              </p>
             )}
           </div>
+
+          {chosenLocalFolder && (
+            <p className="text-xs font-medium text-[var(--accent-text)]">
+              Выбранная папка: {chosenLocalFolder}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
@@ -1251,7 +1175,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ) : (
                 <FolderOpen className="w-4 h-4" />
               )}
-              <span>Открыть папку бэкапов</span>
+              <span>Сохранённые копии</span>
             </button>
 
             <button
@@ -1261,7 +1185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
             >
               <RefreshCw className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Сохранить копию сейчас</span>
+              <span>Сохранить копию</span>
             </button>
 
             {isLocalFolderPickerSupported() && (
@@ -1272,13 +1196,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <FolderOpen className="w-4 h-4 text-[var(--accent-text)]" />
-                <span>Выбрать папку на ПК</span>
+                <span>Выбрать папку</span>
               </button>
             )}
 
             <label className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
               <Upload className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Загрузить из JSON</span>
+              <span>Загрузить из файла</span>
               <input type="file" accept="application/json" onChange={handleImportFile} className="hidden" />
             </label>
           </div>
@@ -1290,14 +1214,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[var(--text-primary)]">
-                  Файлы в защищённой папке ({backupInfo?.files?.length || 0})
+                  Сохранённые копии ({backupInfo?.files?.length || 0})
                 </p>
                 <button
                   type="button"
                   onClick={() => setBackupFolderOpen(false)}
                   className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
-                  Скрыть список
+                  Скрыть
                 </button>
               </div>
 
@@ -1334,7 +1258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Файлы ещё не созданы — нажмите «Сохранить копию сейчас».
+                  Копий пока нет — нажмите «Сохранить копию».
                 </p>
               )}
             </div>

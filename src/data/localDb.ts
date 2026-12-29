@@ -124,6 +124,9 @@ function normalizeDatabase(raw: Partial<AptetchkaDatabase>): AptetchkaDatabase {
     health_diary: normalizedDiary,
     chat_messages: Array.isArray(raw.chat_messages) ? raw.chat_messages : [],
     relative_shares: Array.isArray(raw.relative_shares) ? raw.relative_shares : [],
+    dismissed_ai_condition_keys: Array.isArray(raw.dismissed_ai_condition_keys)
+      ? raw.dismissed_ai_condition_keys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+      : [],
   };
 }
 

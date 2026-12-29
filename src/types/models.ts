@@ -108,6 +108,7 @@ export interface MedicationLookupResult {
   inn: string;
   category: RemedyCategory;
   form_type: PillFormType;
+  available_forms: PillFormType[];
   dosage: string;
   dosage_options: string[];
   unit: string;
@@ -117,13 +118,21 @@ export interface MedicationLookupResult {
   suggested_color: string;
   quantity_in_pack: number;
   indications: string;
+  preparation_note?: string;
+  matched_by_meaning?: boolean;
   simple_guide: SimpleGuide;
   source: 'ai' | 'local';
 }
 
 export type ConditionStatus = 'chronic' | 'active' | 'remission' | 'past';
 
-export type ConditionSource = 'manual' | 'voice' | 'document_photo' | 'prescription' | 'diary';
+export type ConditionSource =
+  | 'manual'
+  | 'voice'
+  | 'document_photo'
+  | 'prescription'
+  | 'diary'
+  | 'schedule_ai';
 
 export interface MedicalCondition {
   id: string;
@@ -135,6 +144,8 @@ export interface MedicalCondition {
   doctor_info?: string;
   source: ConditionSource;
   notes?: string;
+  ai_inferred?: boolean;
+  inferred_from?: string;
   created_at: string;
 }
 
@@ -333,7 +344,10 @@ export interface BoxScanItem {
   name: string;
   inn: string;
   dosage: string;
+  dosage_options?: string[];
+  category?: RemedyCategory;
   form_type: PillFormType;
+  available_forms?: PillFormType[];
   suggested_color: string;
   quantity_in_pack: number;
   unit: string;
@@ -389,6 +403,7 @@ export interface AptetchkaDatabase {
   health_diary: HealthDiaryEntry[];
   chat_messages: ChatMessage[];
   relative_shares?: RelativeShareGrant[];
+  dismissed_ai_condition_keys?: string[];
 }
 
 export interface ScheduledDoseItem {

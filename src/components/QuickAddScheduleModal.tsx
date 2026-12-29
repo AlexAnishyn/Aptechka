@@ -22,7 +22,9 @@ import { lookupMedicationByName } from '../services/aiClient';
 import {
   FORM_MEASURE_PRESETS,
   formatDoseTextForForm,
+  getDefaultAvailableFormsFor,
   lookupMedicationOffline,
+  normalizeAvailableForms,
 } from '../utils/medicationLookup';
 import {
   getPeriodForTime,
@@ -75,6 +77,8 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
   const [aiBadgeText, setAiBadgeText] = useState<string | null>(null);
 
   const [formType, setFormType] = useState<PillFormType>('tablet_round');
+  const [availableForms, setAvailableForms] = useState<PillFormType[]>([]);
+  const [meaningSuggestion, setMeaningSuggestion] = useState<string | null>(null);
   const [dosage, setDosage] = useState('');
   const [dosageOptions, setDosageOptions] = useState<string[]>([]);
   const [doseAmount, setDoseAmount] = useState<number>(1);
@@ -113,6 +117,12 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
   const applyLookupResult = (res: MedicationLookupResult) => {
     setAiResult(res);
     setFormType(res.form_type);
+    setAvailableForms(normalizeAvailableForms(res.form_type, res.available_forms, res.category));
+    setMeaningSuggestion(
+      res.matched_by_meaning && res.name.toLowerCase() !== nameInput.trim().toLowerCase()
+        ? res.name
+        : null,
+    );
     setDosage(res.dosage);
     setDosageOptions(res.dosage_options);
     setDoseAmount(res.default_dose_amount);
@@ -121,9 +131,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
     setColorPrimary(res.suggested_color || '#FFFFFF');
     setTipNote(res.simple_guide.with_food || '');
     setAiBadgeText(
-      res.source === 'ai'
-        ? `ИИ определил: ${FORM_MEASURE_PRESETS[res.form_type]?.label || res.form_type}, ${res.dosage} — можно поправить`
-        : `Подобрано автоматически: ${FORM_MEASURE_PRESETS[res.form_type]?.label || res.form_type}, ${res.dosage} — можно поправить`,
+      `Подобрано: ${FORM_MEASURE_PRESETS[res.form_type]?.label || res.form_type}, ${res.dosage}`,
     );
   };
 
@@ -136,6 +144,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
     // Instant local pre-fill so fields adapt immediately while AI finishes
     const instant = lookupMedicationOffline(trimmed);
     setFormType(instant.form_type);
+    setAvailableForms(normalizeAvailableForms(instant.form_type, instant.available_forms, instant.category));
     setUnit(instant.unit);
     setDoseAmount(instant.default_dose_amount);
     if (instant.dosage_options.length > 0) {
@@ -161,26 +170,12 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
     };
   }, [nameInput, matchedExistingMed, apiBaseUrl]);
 
-  const handleManualLookup = async () => {
-    const trimmed = nameInput.trim();
-    if (trimmed.length < 2) {
-      setErrorText('Введите название средства (хотя бы 2 буквы).');
-      return;
-    }
-    setErrorText(null);
-    setLookingUp(true);
-    try {
-      const res = await lookupMedicationByName(trimmed, apiBaseUrl);
-      applyLookupResult(res);
-    } finally {
-      setLookingUp(false);
-    }
-  };
-
   const handlePickExisting = (med: Medication) => {
     setSelectedExistingId(med.id);
     setNameInput(med.name);
     setFormType(med.form_type);
+    setAvailableForms(getDefaultAvailableFormsFor(med.form_type, med.category || 'medication'));
+    setMeaningSuggestion(null);
     setDosage(med.dosage);
     setDosageOptions(med.dosage ? [med.dosage] : []);
     setUnit(med.unit || FORM_MEASURE_PRESETS[med.form_type]?.unit || 'табл.');
@@ -269,12 +264,13 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
       return;
     }
 
+    const resolvedMedName = meaningSuggestion || trimmedName;
     const baseInfo = aiResult || lookupMedicationOffline(trimmedName);
     const expDate = new Date(today);
     expDate.setFullYear(expDate.getFullYear() + 2);
 
     const newMedication: Omit<Medication, 'id' | 'created_at'> = {
-      name: trimmedName,
+      name: resolvedMedName,
       inn: baseInfo.inn,
       dosage: dosage.trim() || baseInfo.dosage,
       form_type: formType,
@@ -286,6 +282,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
       expiry_date: toIsoDate(expDate),
       indications: baseInfo.indications,
       category: baseInfo.category,
+      preparation_note: baseInfo.preparation_note,
       in_pharmacy: true,
       simple_guide: {
         ...baseInfo.simple_guide,
@@ -322,7 +319,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
               Добавить в график приёма
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Введите название — ИИ подскажет форму и дозировку. Если лекарства нет в Аптечке, оно добавится туда автоматически.
+              Введите название — форма и дозировка подберутся автоматически
             </p>
           </div>
           <button
@@ -343,34 +340,19 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
           >
             Название лекарства или средства
           </label>
-          <div className="flex gap-2">
-            <input
-              id="quick-med-name"
-              type="text"
-              value={nameInput}
-              onChange={(e) => {
-                setNameInput(e.target.value);
-                setSelectedExistingId('');
-                setErrorText(null);
-              }}
-              placeholder="Например: Магне B6, Сироп Доктор Мом, Аквадетрим, Чай с мёдом"
-              autoFocus
-              className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm sm:text-base font-medium text-[var(--text-primary)]"
-            />
-            <button
-              type="button"
-              onClick={handleManualLookup}
-              disabled={lookingUp || nameInput.trim().length < 2}
-              className="min-h-[46px] px-3.5 rounded-xl bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-text)] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-            >
-              {lookingUp ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              <span>Определить</span>
-            </button>
-          </div>
+          <input
+            id="quick-med-name"
+            type="text"
+            value={nameInput}
+            onChange={(e) => {
+              setNameInput(e.target.value);
+              setSelectedExistingId('');
+              setErrorText(null);
+            }}
+            placeholder="Например: Магне B6, Сироп Доктор Мом, Аквадетрим, Чай с мёдом"
+            autoFocus
+            className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm sm:text-base font-medium text-[var(--text-primary)]"
+          />
 
           {pharmacyMeds.length > 0 && (
             <div className="space-y-1.5">
@@ -403,22 +385,39 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
           )}
 
           {(aiBadgeText || lookingUp) && (
-            <div className="rounded-xl px-3.5 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] flex items-center gap-2">
-              {lookingUp ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>Определяю форму выпуска, дозировки и единицы измерения...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>
-                    {aiBadgeText}
-                    {!matchedExistingMed && nameInput.trim().length >= 2
-                      ? ' · Также добавится в «Аптечку»'
-                      : ''}
-                  </span>
-                </>
+            <div className="rounded-xl px-3.5 py-2.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] space-y-2">
+              <div className="flex items-center gap-2">
+                {lookingUp ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Определяю форму выпуска, дозировки и единицы измерения...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>
+                      {aiBadgeText}
+                      {!matchedExistingMed && nameInput.trim().length >= 2
+                        ? ' · Также добавится в «Аптечку»'
+                        : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+              {meaningSuggestion && !lookingUp && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--accent-border)]">
+                  <span>По смыслу подобрано: <strong>{meaningSuggestion}</strong></span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNameInput(meaningSuggestion);
+                      setMeaningSuggestion(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-semibold"
+                  >
+                    Подставить название
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -442,6 +441,36 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
               </p>
             </div>
           </div>
+
+          {availableForms.length > 1 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                Доступные формы выпуска этого средства:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {availableForms.map((f) => {
+                  const active = formType === f;
+                  const fPreset = FORM_MEASURE_PRESETS[f];
+                  if (!fPreset) return null;
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => handleFormChange(f)}
+                      className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors inline-flex items-center gap-1 ${
+                        active
+                          ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5" />}
+                      <span>{fPreset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

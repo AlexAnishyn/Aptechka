@@ -2,17 +2,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
-  Edit3,
+  ChevronDown,
+  ChevronUp,
   Leaf,
   Loader2,
   Mic,
   MicOff,
   QrCode,
+  SlidersHorizontal,
+  Sparkles,
   Upload,
   Video,
   X,
 } from 'lucide-react';
-import type { BoxScanItem, Medication, PillFormType, RemedyCategory } from '../types/models';
+import type {
+  BoxScanItem,
+  Medication,
+  MedicationLookupResult,
+  PillFormType,
+  RemedyCategory,
+} from '../types/models';
+import { PillAvatar } from './PillAvatar';
 import { PillBuilder } from './PillBuilder';
 import {
   MED_UNIT_SUGGESTIONS,
@@ -25,16 +35,22 @@ import {
   DEMO_MED_BOX_IMAGE,
 } from '../data/seedData';
 import { compressPhotoDataUrl } from '../data/localDb';
-import { scanMedicineBox } from '../services/aiClient';
+import { lookupMedicationByName, scanMedicineBox } from '../services/aiClient';
 import { parsePharmaBarcode } from '../utils/barcodeParser';
 import {
   measureVideoFrame,
   selectTopSharpFrames,
   type ScoredFrame,
 } from '../utils/imageProcessing';
+import {
+  FORM_MEASURE_PRESETS,
+  getDefaultAvailableFormsFor,
+  lookupMedicationOffline,
+  normalizeAvailableForms,
+} from '../utils/medicationLookup';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
-type AddMode = 'barcode' | 'photo' | 'video' | 'manual';
+type AddMode = 'manual' | 'barcode' | 'photo' | 'video';
 
 interface AddMedicationModalProps {
   demoMode: boolean;
@@ -42,6 +58,15 @@ interface AddMedicationModalProps {
   onClose: () => void;
   onSave: (med: Omit<Medication, 'id' | 'created_at'>) => void;
 }
+
+const SMART_EXAMPLES = [
+  'Нурофен',
+  'Омепразол',
+  'Чай с мёдом',
+  'от кашля',
+  'от головы',
+  'для сна',
+];
 
 export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   demoMode,
@@ -69,7 +94,17 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Form fields (shared / prefilled from scan)
+  // Smart AI auto-configuration state
+  const [lookingUp, setLookingUp] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState(false);
+  const [aiSourceLabel, setAiSourceLabel] = useState<string | null>(null);
+  const [meaningSuggestion, setMeaningSuggestion] = useState<string | null>(null);
+  const [availableForms, setAvailableForms] = useState<PillFormType[]>(['tablet_round', 'tablet_oval', 'capsule']);
+  const [dosageOptions, setDosageOptions] = useState<string[]>([]);
+  const [showManualEditor, setShowManualEditor] = useState(false);
+  const skipNextAutoLookupRef = useRef(false);
+
+  // Form fields (prefilled automatically by AI / barcode / photo / video and freely editable)
   const [category, setCategory] = useState<RemedyCategory>('medication');
   const [name, setName] = useState('');
   const [inn, setInn] = useState('');
@@ -90,25 +125,6 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [guideDoctor, setGuideDoctor] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [listeningField, setListeningField] = useState<'name' | 'indications' | null>(null);
-
-  const applyNaturalPreset = (preset: NaturalRemedyPreset) => {
-    setCategory('natural_remedy');
-    setName(preset.name);
-    setInn(preset.inn);
-    setDosage(preset.dosage);
-    setFormType(preset.form_type);
-    setColorPrimary(preset.color_primary);
-    setHasScoreLine(false);
-    setQuantityTotal(preset.quantity_total);
-    setUnit(preset.unit);
-    setIndications(preset.indications);
-    setPreparationNote(preset.preparation_note);
-    setGuidePurpose(preset.simple_guide.purpose);
-    setGuideFood(preset.simple_guide.with_food);
-    setGuideAvoid(preset.simple_guide.avoid);
-    setGuideDoctor(preset.simple_guide.see_doctor);
-    setFormError(null);
-  };
 
   const speechOk = isSpeechRecognitionSupported();
 
@@ -135,6 +151,136 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     }
   }, [mode]);
 
+  const applyLookupToFields = (res: MedicationLookupResult, preserveInputText = true) => {
+    setCategory(res.category);
+    if (!preserveInputText || res.matched_by_meaning) {
+      if (res.matched_by_meaning && res.name) {
+        setMeaningSuggestion(res.name);
+      } else {
+        setMeaningSuggestion(null);
+      }
+    } else {
+      setMeaningSuggestion(null);
+    }
+    setInn(res.inn);
+    setDosage(res.dosage);
+    setDosageOptions(res.dosage_options);
+    setFormType(res.form_type);
+    setAvailableForms(normalizeAvailableForms(res.form_type, res.available_forms, res.category));
+    setColorPrimary(res.suggested_color || '#FFFFFF');
+    setHasScoreLine(res.form_type === 'tablet_round' || res.form_type === 'tablet_oval');
+    setQuantityTotal(res.quantity_in_pack || FORM_MEASURE_PRESETS[res.form_type]?.defaultPackQty || 20);
+    setUnit(res.unit || FORM_MEASURE_PRESETS[res.form_type]?.unit || 'табл.');
+    setIndications(res.indications || '');
+    setPreparationNote(res.preparation_note || '');
+    setGuidePurpose(res.simple_guide.purpose || '');
+    setGuideFood(res.simple_guide.with_food || '');
+    setGuideAvoid(res.simple_guide.avoid || '');
+    setGuideDoctor(res.simple_guide.see_doctor || '');
+    setAiConfigured(true);
+    setAiSourceLabel(
+      res.matched_by_meaning
+        ? 'Подобрано по описанию'
+        : 'Параметры заполнены',
+    );
+    setFormError(null);
+  };
+
+  // Automatic debounced AI analysis whenever user types a drug name, natural remedy, or symptom/meaning
+  useEffect(() => {
+    if (mode !== 'manual') return;
+    if (skipNextAutoLookupRef.current) {
+      skipNextAutoLookupRef.current = false;
+      return;
+    }
+    const trimmed = name.trim();
+    if (trimmed.length < 2) {
+      setAiConfigured(false);
+      setMeaningSuggestion(null);
+      return;
+    }
+
+    // Immediate offline classification so the form reacts in 0ms
+    const instant = lookupMedicationOffline(trimmed);
+    applyLookupToFields(instant, true);
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLookingUp(true);
+      try {
+        const res = await lookupMedicationByName(trimmed, apiBaseUrl);
+        if (!cancelled) {
+          applyLookupToFields(res, true);
+        }
+      } finally {
+        if (!cancelled) setLookingUp(false);
+      }
+    }, 520);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [name, mode, apiBaseUrl]);
+
+  const handleTriggerAiAnalyze = async (customQuery?: string) => {
+    const query = (customQuery ?? name).trim();
+    if (query.length < 2) {
+      setFormError('Введите название лекарства, народного средства или симптом (от 2 букв).');
+      return;
+    }
+    if (customQuery !== undefined) {
+      skipNextAutoLookupRef.current = true;
+      setName(customQuery);
+    }
+    setFormError(null);
+    setLookingUp(true);
+    try {
+      const res = await lookupMedicationByName(query, apiBaseUrl);
+      applyLookupToFields(res, true);
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
+  const handleSwitchFormChip = (nextForm: PillFormType) => {
+    setFormType(nextForm);
+    const preset = FORM_MEASURE_PRESETS[nextForm];
+    if (preset) {
+      setUnit(preset.unit);
+      setQuantityTotal(preset.defaultPackQty);
+    }
+    setHasScoreLine(nextForm === 'tablet_round' || nextForm === 'tablet_oval');
+    if (nextForm === 'herbs' || nextForm === 'infusion' || nextForm === 'food_remedy') {
+      setCategory('natural_remedy');
+    }
+  };
+
+  const applyNaturalPreset = (preset: NaturalRemedyPreset) => {
+    skipNextAutoLookupRef.current = true;
+    setCategory('natural_remedy');
+    setName(preset.name);
+    setInn(preset.inn);
+    setDosage(preset.dosage);
+    setDosageOptions([preset.dosage]);
+    setFormType(preset.form_type);
+    setAvailableForms(getDefaultAvailableFormsFor(preset.form_type, 'natural_remedy'));
+    setColorPrimary(preset.color_primary);
+    setHasScoreLine(false);
+    setQuantityTotal(preset.quantity_total);
+    setUnit(preset.unit);
+    setIndications(preset.indications);
+    setPreparationNote(preset.preparation_note);
+    setGuidePurpose(preset.simple_guide.purpose);
+    setGuideFood(preset.simple_guide.with_food);
+    setGuideAvoid(preset.simple_guide.avoid);
+    setGuideDoctor(preset.simple_guide.see_doctor);
+    setMeaningSuggestion(null);
+    setAiConfigured(true);
+    setAiSourceLabel('Народное средство');
+    setFormError(null);
+  };
+
   const handleVoiceDictate = (field: 'name' | 'indications') => {
     if (listeningField) return;
     setListeningField(field);
@@ -152,22 +298,65 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     if (!stop) setListeningField(null);
   };
 
-  const applyScannedItem = (item: BoxScanItem, capturedPhoto?: string) => {
+  /**
+   * Applies scanned box/video/barcode data AND runs AI enrichment to populate available_forms & dosage_options
+   * without overriding scanned expiry date, photo, or barcode.
+   */
+  const applyScannedItem = async (
+    item: BoxScanItem,
+    capturedPhoto?: string,
+    originLabel = 'Распознано с упаковки',
+  ) => {
+    skipNextAutoLookupRef.current = true;
+    const itemCategory: RemedyCategory = item.category || 'medication';
+    const itemForm: PillFormType = item.form_type || 'tablet_round';
+    setCategory(itemCategory);
     setName(item.name || '');
     setInn(item.inn || '');
     setDosage(item.dosage || '');
-    setFormType(item.form_type || 'tablet_round');
+    setDosageOptions(
+      Array.isArray(item.dosage_options) && item.dosage_options.length > 0
+        ? item.dosage_options
+        : item.dosage
+          ? [item.dosage]
+          : [],
+    );
+    setFormType(itemForm);
+    setAvailableForms(normalizeAvailableForms(itemForm, item.available_forms, itemCategory));
     setColorPrimary(item.suggested_color || '#FFFFFF');
+    setHasScoreLine(itemForm === 'tablet_round' || itemForm === 'tablet_oval');
     setQuantityTotal(item.quantity_in_pack || 20);
-    setUnit(item.unit || 'табл.');
-    setExpiryDate(item.expiry_date || '2027-12-31');
+    setUnit(item.unit || FORM_MEASURE_PRESETS[itemForm]?.unit || 'табл.');
+    if (item.expiry_date) setExpiryDate(item.expiry_date);
     setIndications(item.indications || '');
     setGuidePurpose(item.simple_guide?.purpose || '');
     setGuideFood(item.simple_guide?.with_food || '');
     setGuideAvoid(item.simple_guide?.avoid || '');
     setGuideDoctor(item.simple_guide?.see_doctor || '');
     if (capturedPhoto) setPhotoPath(capturedPhoto);
+    setMeaningSuggestion(null);
+    setAiConfigured(true);
+    setAiSourceLabel(originLabel);
+    setShowManualEditor(false);
     setMode('manual');
+
+    // Enrich with all available market forms & dosage options if scan didn't include them
+    if (item.name && (!item.available_forms || item.available_forms.length < 2)) {
+      setLookingUp(true);
+      try {
+        const enriched = await lookupMedicationByName(item.name, apiBaseUrl);
+        setAvailableForms(normalizeAvailableForms(itemForm, enriched.available_forms, enriched.category));
+        if (enriched.dosage_options.length > 0) {
+          const mergedDosages = Array.from(
+            new Set([item.dosage, ...enriched.dosage_options].filter(Boolean)),
+          );
+          setDosageOptions(mergedDosages);
+        }
+        if (!item.indications && enriched.indications) setIndications(enriched.indications);
+      } finally {
+        setLookingUp(false);
+      }
+    }
   };
 
   const handleBarcodeLookup = (codeRaw?: string) => {
@@ -180,26 +369,28 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
     if (parsed.matchedItem) {
       const dmNote =
         parsed.format === 'datamatrix_gs1' && parsed.expiryDate
-          ? ` (DataMatrix: срок годности до ${parsed.expiryDate} заполнен автоматически!)`
+          ? ` · срок до ${parsed.expiryDate}`
           : '';
-      setBarcodeMessage(
-        `Найдено: ${parsed.matchedItem.name} (${parsed.matchedItem.dosage})${dmNote}`,
-      );
+      setBarcodeMessage(`Найдено: ${parsed.matchedItem.name} (${parsed.matchedItem.dosage})${dmNote}`);
       setBarcodeInput(parsed.ean13 || code);
-      applyScannedItem(parsed.matchedItem);
+      void applyScannedItem(
+        parsed.matchedItem,
+        undefined,
+        `Распознано по штрих-коду${dmNote}`,
+      );
       return;
     }
     if (parsed.format === 'datamatrix_gs1' && parsed.expiryDate) {
       setExpiryDate(parsed.expiryDate);
       setBarcodeInput(parsed.ean13 || code);
       setBarcodeMessage(
-        `Код «Честный ЗНАК» распознан: срок годности ${parsed.expiryDate} подставлен! Укажите название препарата вручную или сделайте фото коробки.`,
+        `Срок годности ${parsed.expiryDate} подставлен. Введите название препарата.`,
       );
       setMode('manual');
       return;
     }
     setBarcodeMessage(
-      'Код не найден в локальном справочнике. Сделайте фото коробки (вкладка «Фото коробки») — ИИ распознает препарат за пару секунд.',
+      'Код не найден. Сфотографируйте упаковку или введите название вручную.',
     );
   };
 
@@ -211,7 +402,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Камера недоступна в этом браузере. Используйте фото коробки или введите цифры вручную.');
+      setCameraError('Камера недоступна. Используйте фото упаковки или введите название.');
       return;
     }
     try {
@@ -222,7 +413,6 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
       barcodeStreamRef.current = stream;
       setCameraScanning(true);
 
-      // Attach stream on next tick once video element mounts
       window.setTimeout(async () => {
         const video = barcodeVideoRef.current;
         if (!video) return;
@@ -239,7 +429,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
         if (!DetectorCtor) {
           setCameraError(
-            'Живое чтение DataMatrix поддерживается в Chrome / Android WebView. Вы можете нажать «Снять фото коробки» ниже — ИИ прочтёт упаковку.',
+            'Сканер камеры недоступен на этом устройстве. Сделайте фото упаковки или введите код вручную.',
           );
           return;
         }
@@ -286,7 +476,11 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
       });
   };
 
-  const handleRunBoxScan = async (imagesToSend: string[], isDemoSample = false) => {
+  const handleRunBoxScan = async (
+    imagesToSend: string[],
+    isDemoSample = false,
+    fromVideo = false,
+  ) => {
     setScanning(true);
     setScanError(null);
     try {
@@ -295,7 +489,13 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
         setScanError('Не удалось распознать препарат. Попробуйте сделать снимок чётче при хорошем свете.');
       } else {
         const compressedPreview = await compressPhotoDataUrl(imagesToSend[0], 720, 0.7);
-        applyScannedItem(items[0], compressedPreview);
+        await applyScannedItem(
+          items[0],
+          compressedPreview,
+          fromVideo
+            ? 'Распознано по видео'
+            : 'Распознано по фото',
+        );
       }
     } catch (err) {
       setScanError(err instanceof Error ? err.message : 'Ошибка распознавания');
@@ -366,20 +566,22 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const handleSubmitManual = (e: React.FormEvent) => {
     e.preventDefault();
     const isNatural = category === 'natural_remedy';
-    if (!name.trim()) {
-      setFormError(isNatural ? 'Укажите название средства (например, Семена льна или Чеснок).' : 'Укажите название препарата.');
+    const finalName = (meaningSuggestion || name).trim();
+    if (!finalName) {
+      setFormError(
+        isNatural
+          ? 'Укажите название народного средства (например, Чай с мёдом или Ромашка).'
+          : 'Введите название препарата или опишите по смыслу (например, от головы).',
+      );
       return;
     }
-    const resolvedUnit = unit.trim() || (isNatural ? 'ст. л.' : 'табл.');
-    const resolvedDosage = dosage.trim() || (isNatural ? `1 ${resolvedUnit}` : '');
-    if (!resolvedDosage) {
-      setFormError('Укажите дозировку (например, 5 мг или 500 мг).');
-      return;
-    }
+    const preset = FORM_MEASURE_PRESETS[formType] || FORM_MEASURE_PRESETS.tablet_round;
+    const resolvedUnit = unit.trim() || preset.unit;
+    const resolvedDosage = dosage.trim() || (isNatural ? `1 ${resolvedUnit}` : '1 шт.');
     setFormError(null);
     onSave({
-      name: name.trim(),
-      inn: inn.trim() || name.trim(),
+      name: finalName,
+      inn: inn.trim() || finalName,
       dosage: resolvedDosage,
       form_type: formType,
       color_primary: colorPrimary,
@@ -393,13 +595,14 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
       photo_path: photoPath,
       category,
       preparation_note: preparationNote.trim() || undefined,
-      indications: indications.trim() || (isNatural ? 'Народное / натуральное средство' : 'По назначению врача'),
+      indications:
+        indications.trim() || (isNatural ? 'Народное / натуральное средство' : 'По назначению врача'),
       simple_guide: {
         purpose:
           guidePurpose.trim() ||
           (isNatural
-            ? `Народное средство «${name.trim()}» (${resolvedDosage}).`
-            : `Препарат ${name.trim()} (${resolvedDosage}). Уточните показания в инструкции.`),
+            ? `Народное средство «${finalName}» (${resolvedDosage}).`
+            : `Препарат ${finalName} (${resolvedDosage}). Уточните показания в инструкции.`),
         with_food:
           guideFood.trim() ||
           preparationNote.trim() ||
@@ -409,17 +612,20 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           (isNatural
             ? 'Учитывайте совместимость с постоянными лекарствами и возможную аллергию.'
             : 'Не совмещайте с алкоголем и не превышайте назначенную врачом дозу.'),
-        see_doctor: guideDoctor.trim() || 'При появлении сыпи, головокружения или ухудшении самочувствия.',
+        see_doctor:
+          guideDoctor.trim() || 'При появлении сыпи, головокружения или ухудшении самочувствия.',
       },
     });
   };
 
   const modes: Array<{ id: AddMode; label: string; icon: React.ReactNode }> = [
-    { id: 'barcode', label: 'Штрих-код', icon: <QrCode className="w-4 h-4" /> },
+    { id: 'manual', label: 'По названию', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'photo', label: 'Фото коробки', icon: <Camera className="w-4 h-4" /> },
+    { id: 'barcode', label: 'Штрих-код', icon: <QrCode className="w-4 h-4" /> },
     { id: 'video', label: 'Видео 4 сек', icon: <Video className="w-4 h-4" /> },
-    { id: 'manual', label: 'Вручную', icon: <Edit3 className="w-4 h-4" /> },
   ];
+
+  const effectiveDisplayName = meaningSuggestion || name.trim();
 
   return (
     <div
@@ -432,15 +638,17 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 id="add-med-title" className="font-display text-xl font-bold text-[var(--text-primary)]">
-              Добавить лекарство в аптечку
+              Добавить в аптечку
             </h2>
-            <p className="text-sm text-[var(--text-secondary)]">Выберите удобный способ добавления</p>
+            <p className="text-sm text-[var(--text-secondary)]">
+              Введите название, сфотографируйте упаковку или отсканируйте код
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть окно добавления"
-            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)]"
+            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center text-[var(--text-primary)] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -457,11 +665,12 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setMode(m.id)}
-                className={`min-h-[46px] px-3 py-2 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 whitespace-nowrap ${
+                className={`min-h-[46px] px-3 py-2 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   active
-                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] btn-glow'
                     : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
+                data-tone={active ? 'emerald' : undefined}
               >
                 {m.icon}
                 <span>{m.label}</span>
@@ -470,7 +679,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           })}
         </div>
 
-        {/* Mode 1: Camera Barcode & GS1 DataMatrix («Честный ЗНАК») */}
+        {/* Mode: Barcode & GS1 DataMatrix */}
         {mode === 'barcode' && (
           <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
@@ -478,7 +687,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 Сканер штрих-кода и «Честный ЗНАК» (DataMatrix)
               </h3>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Наведите камеру на квадратный код «Честный ЗНАК» или обычный штрих-код на пачке — название и срок годности заполнятся автоматически.
+                Наведите камеру на код «Честный ЗНАК» или штрих-код упаковки.
               </p>
             </div>
 
@@ -581,15 +790,15 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           </div>
         )}
 
-        {/* Mode 2: Box Photo */}
+        {/* Mode: Box Photo */}
         {mode === 'photo' && (
           <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
               <h3 className="font-display font-bold text-[var(--text-primary)]">
-                Фото коробки и торца со сроком годности
+                Фото коробки, баночки или травяного сбора
               </h3>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Сделайте 1–2 снимка (лицевая сторона + срок годности). Фото автоматически сжимается и хранится в IndexedDB.
+                Сделайте 1–2 снимка упаковки (лицевая сторона и срок годности).
               </p>
             </div>
 
@@ -611,7 +820,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 type="button"
                 onClick={() => {
                   setPhotos([DEMO_MED_BOX_IMAGE]);
-                  handleRunBoxScan([DEMO_MED_BOX_IMAGE], true);
+                  void handleRunBoxScan([DEMO_MED_BOX_IMAGE], true, false);
                 }}
                 disabled={scanning}
                 className="min-h-[48px] px-4 py-2.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] font-semibold text-sm inline-flex items-center gap-2"
@@ -641,17 +850,17 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
               <button
                 type="button"
                 disabled={scanning}
-                onClick={() => handleRunBoxScan(photos, false)}
+                onClick={() => void handleRunBoxScan(photos, false, false)}
                 className="senior-btn w-full min-h-[48px] rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold flex items-center justify-center gap-2"
               >
-                {scanning ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
-                <span>{scanning ? 'Распознаём упаковку...' : 'Распознать препарат'}</span>
+                {scanning ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
+                <span>{scanning ? 'Распознавание...' : 'Распознать упаковку'}</span>
               </button>
             )}
           </div>
         )}
 
-        {/* Mode 3: 4-5 sec Rotational Video */}
+        {/* Mode: 4-5 sec Rotational Video */}
         {mode === 'video' && (
           <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-5">
             <div>
@@ -659,7 +868,7 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                 Круговое видео коробки (4–5 секунд)
               </h3>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Нажмите «Старт» и медленно покрутите коробку в руках. Приложение локально оценит резкость кадров и отберёт 4 лучших ракурса.
+                Нажмите «Старт» и медленно покрутите упаковку — определятся название, форма и срок годности.
               </p>
             </div>
 
@@ -741,77 +950,133 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   type="button"
                   disabled={scanning}
                   onClick={() =>
-                    handleRunBoxScan(
+                    void handleRunBoxScan(
                       selectedFrames.map((f) => f.data),
                       selectedFrames[0].data === DEMO_MED_BOX_IMAGE,
+                      true,
                     )
                   }
                   className="senior-btn flex-1 min-h-[48px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold flex items-center justify-center gap-2"
                 >
-                  {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  <span>{scanning ? 'Анализируем...' : 'Распознать по кадрам'}</span>
+                  {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                  <span>{scanning ? 'Распознавание...' : 'Распознать по кадрам'}</span>
                 </button>
               )}
             </div>
           </div>
         )}
 
-        {/* Mode 4: Manual Form & Visual Pill Builder with Voice Input */}
+        {/* Mode: Autonomous Smart AI Entry (Medication + Natural Remedy + Meaning/Symptom) */}
         {mode === 'manual' && (
           <form onSubmit={handleSubmitManual} className="space-y-4">
-            {/* Category toggle: Medication vs Natural/Folk Remedy */}
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]">
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory('medication');
-                  if (formType === 'herbs' || formType === 'infusion' || formType === 'food_remedy') {
-                    setFormType('tablet_round');
-                    setUnit('табл.');
-                  }
-                }}
-                className={`min-h-[42px] px-3 rounded-lg text-sm font-semibold transition-colors ${
-                  category === 'medication'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                Лекарство / БАД
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory('natural_remedy');
-                  if (formType !== 'herbs' && formType !== 'infusion' && formType !== 'food_remedy') {
-                    setFormType('herbs');
-                    setColorPrimary('#5A9E7D');
-                    setHasScoreLine(false);
-                    setUnit('ст. л.');
-                  }
-                }}
-                className={`min-h-[42px] px-3 rounded-lg text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
-                  category === 'natural_remedy'
-                    ? 'bg-[var(--bg-surface)] text-[var(--accent-text)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Leaf className="w-4 h-4" />
-                <span>Народное средство / травы</span>
-              </button>
-            </div>
+            {/* Primary Smart Input */}
+            <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] p-4 space-y-3">
+              <label htmlFor="med-name" className="block text-sm font-bold text-[var(--text-primary)]">
+                Введите название лекарства, народного средства или по смыслу
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="med-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setFormError(null);
+                  }}
+                  placeholder="Например: Нурофен, Чай с мёдом, от кашля, от головы..."
+                  autoFocus
+                  className="flex-1 min-w-0 min-h-[48px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm sm:text-base font-semibold text-[var(--text-primary)]"
+                />
+                {speechOk && (
+                  <button
+                    type="button"
+                    onClick={() => handleVoiceDictate('name')}
+                    aria-label="Надиктовать название препарата"
+                    title="Надиктовать голосом"
+                    className={`w-12 min-h-[48px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                      listeningField === 'name'
+                        ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    {listeningField === 'name' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
 
-            {category === 'natural_remedy' && (
-              <div className="rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-3.5 space-y-2.5">
-                <p className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
-                  Быстрый выбор народного средства (или введите своё ниже):
-                </p>
-                <div className="flex flex-wrap gap-1.5">
+              {/* Quick example chips when empty */}
+              {!name.trim() && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-[var(--text-secondary)] mr-1">Примеры:</span>
+                  {SMART_EXAMPLES.map((ex) => (
+                    <button
+                      key={ex}
+                      type="button"
+                      onClick={() => void handleTriggerAiAnalyze(ex)}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] border border-[var(--border-soft)] hover:border-[var(--accent)] text-[var(--text-primary)] transition-colors"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Natural remedy quick presets toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="inline-flex rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategory('medication');
+                      if (formType === 'herbs' || formType === 'infusion' || formType === 'food_remedy') {
+                        handleSwitchFormChip('tablet_round');
+                        setAvailableForms(getDefaultAvailableFormsFor('tablet_round', 'medication'));
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      category === 'medication'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Лекарство / БАД
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategory('natural_remedy');
+                      if (formType !== 'herbs' && formType !== 'infusion' && formType !== 'food_remedy') {
+                        setFormType('infusion');
+                        setColorPrimary('#5A9E7D');
+                        setHasScoreLine(false);
+                        setUnit('стак.');
+                        setAvailableForms(getDefaultAvailableFormsFor('infusion', 'natural_remedy'));
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1 ${
+                      category === 'natural_remedy'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Leaf className="w-3.5 h-3.5" />
+                    <span>Народное средство</span>
+                  </button>
+                </div>
+
+                {barcodeMessage && (
+                  <span className="text-xs font-semibold text-[var(--accent-text)]">{barcodeMessage}</span>
+                )}
+              </div>
+
+              {category === 'natural_remedy' && !aiConfigured && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
                   {NATURAL_REMEDY_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => applyNaturalPreset(preset)}
-                      className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                      className={`min-h-[32px] px-2.5 rounded-xl text-xs font-semibold border transition-colors ${
                         name === preset.name
                           ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
                           : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-soft)] hover:border-[var(--accent)]'
@@ -821,215 +1086,359 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                     </button>
                   ))}
                 </div>
-              </div>
-            )}
-
-            <PillBuilder
-              formType={formType}
-              colorPrimary={colorPrimary}
-              colorSecondary={colorSecondary}
-              hasScoreLine={hasScoreLine}
-              onChange={(next) => {
-                setFormType(next.form_type);
-                setColorPrimary(next.color_primary);
-                setColorSecondary(next.color_secondary);
-                setHasScoreLine(next.has_score_line);
-              }}
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label htmlFor="med-name" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  {category === 'natural_remedy' ? 'Название средства *' : 'Название препарата *'}
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    id="med-name"
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder={
-                      category === 'natural_remedy'
-                        ? 'Например: Семена льна, Чеснок, Ромашка'
-                        : 'Например: Бисопролол'
-                    }
-                    className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                  />
-                  {speechOk && (
-                    <button
-                      type="button"
-                      onClick={() => handleVoiceDictate('name')}
-                      aria-label="Надиктовать название препарата"
-                      title="Надиктовать голосом"
-                      className={`w-11 min-h-[46px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
-                        listeningField === 'name'
-                          ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
-                          : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
-                      }`}
-                    >
-                      {listeningField === 'name' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div>
-                <label htmlFor="med-dosage" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  {category === 'natural_remedy' ? 'Порция на приём' : 'Дозировка *'}
-                </label>
-                <input
-                  id="med-dosage"
-                  type="text"
-                  value={dosage}
-                  onChange={(e) => setDosage(e.target.value)}
-                  placeholder={
-                    category === 'natural_remedy'
-                      ? 'Например: 1 ст. л., 1 зубчик, ½ стакана'
-                      : 'Например: 5 мг'
-                  }
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
-              </div>
-              <div>
-                <label htmlFor="med-inn" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  {category === 'natural_remedy' ? 'Растение / основной компонент' : 'Действующее вещество (МНН)'}
-                </label>
-                <input
-                  id="med-inn"
-                  type="text"
-                  value={inn}
-                  onChange={(e) => setInn(e.target.value)}
-                  placeholder={
-                    category === 'natural_remedy'
-                      ? 'Например: Семена льна (для проверки совместимости)'
-                      : 'Например: Бисопролол (Bisoprolol)'
-                  }
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
-              </div>
-              <div>
-                <label htmlFor="med-expiry" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  {category === 'natural_remedy' ? 'Хранить до (необязательно)' : 'Срок годности'}
-                </label>
-                <input
-                  id="med-expiry"
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
-              </div>
-              <div>
-                <label htmlFor="med-qty" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  {category === 'natural_remedy' ? 'Примерно порций дома' : 'Количество в упаковке'}
-                </label>
-                <input
-                  id="med-qty"
-                  type="number"
-                  min={1}
-                  value={quantityTotal}
-                  onChange={(e) => setQuantityTotal(Number(e.target.value))}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
-                />
-              </div>
-              <div>
-                <label htmlFor="med-unit" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Единица измерения
-                </label>
-                <input
-                  id="med-unit"
-                  type="text"
-                  value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
-                  placeholder={category === 'natural_remedy' ? 'ст. л., зубчик, стакан, г' : 'табл., капс., мл, доз'}
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
-                <div className="flex flex-wrap gap-1 mt-1.5">
-                  {(category === 'natural_remedy' ? NATURAL_UNIT_SUGGESTIONS : MED_UNIT_SUGGESTIONS).map((u) => (
-                    <button
-                      key={u}
-                      type="button"
-                      onClick={() => setUnit(u)}
-                      className={`px-2 py-0.5 rounded-lg text-xs font-medium border ${
-                        unit === u
-                          ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {u}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
 
-            {category === 'natural_remedy' && (
-              <div>
-                <label htmlFor="med-prep" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                  Как готовить / принимать (памятка)
-                </label>
-                <input
-                  id="med-prep"
-                  type="text"
-                  value={preparationNote}
-                  onChange={(e) => setPreparationNote(e.target.value)}
-                  placeholder="Например: заварить 1 ст. л. кипятком, настоять 20 минут"
-                  className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
+            {/* AI Autonomous Configured Summary Card + 1-Tap Available Forms & Dosages */}
+            {(aiConfigured || lookingUp) && (
+              <div className="rounded-2xl bg-[var(--bg-surface)] border-2 border-[var(--accent-border)] p-4 space-y-4">
+                <div className="flex items-start gap-3.5">
+                  <PillAvatar
+                    formType={formType}
+                    colorPrimary={colorPrimary}
+                    colorSecondary={formType === 'capsule' ? colorSecondary : undefined}
+                    hasScoreLine={hasScoreLine}
+                    photoPath={photoPath}
+                    size={58}
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                        {category === 'natural_remedy' ? 'Народное средство' : 'Аптечный препарат'}
+                      </span>
+                      {lookingUp ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Уточнение...</span>
+                        </span>
+                      ) : aiSourceLabel ? (
+                        <span className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                          {aiSourceLabel}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <p className="font-display font-bold text-base sm:text-lg text-[var(--text-primary)] leading-snug">
+                      {effectiveDisplayName || 'Новое средство'}
+                      {dosage ? ` · ${dosage}` : ''}
+                    </p>
+                    {inn && (
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        {category === 'natural_remedy' ? 'Состав: ' : 'МНН: '}
+                        {inn}
+                      </p>
+                    )}
+                    {indications && (
+                      <p className="text-xs text-[var(--text-primary)]">
+                        От чего: {indications}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Meaning-match clarity banner */}
+                {meaningSuggestion && meaningSuggestion.toLowerCase() !== name.trim().toLowerCase() && (
+                  <div className="rounded-xl px-3 py-2 bg-[var(--accent-soft)] border border-[var(--accent-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--accent-text)]">
+                      По запросу «{name.trim()}» подобрано: <strong>{meaningSuggestion}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        skipNextAutoLookupRef.current = true;
+                        setName(meaningSuggestion);
+                        setMeaningSuggestion(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--accent)] text-[var(--accent-btn-text)] font-semibold"
+                    >
+                      Подставить в поле
+                    </button>
+                  </div>
+                )}
+
+                {/* 1-Tap Available Forms Selector */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--text-primary)]">
+                      Доступные формы выпуска (нажмите, чтобы выбрать):
+                    </span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Ед.: {unit} · в уп. {quantityTotal}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Доступные формы выпуска">
+                    {availableForms.map((f) => {
+                      const active = formType === f;
+                      const preset = FORM_MEASURE_PRESETS[f];
+                      if (!preset) return null;
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          data-available-form={f}
+                          aria-pressed={active}
+                          onClick={() => handleSwitchFormChip(f)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all inline-flex items-center gap-1.5 ${
+                            active
+                              ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)] shadow-xs'
+                              : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          {active && <Check className="w-3.5 h-3.5" />}
+                          <span>{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 1-Tap Dosage Selector + Inline Editable Dosage */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label htmlFor="med-dosage-quick" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                      {category === 'natural_remedy' ? 'Порция на приём' : 'Дозировка (можно поправить)'}
+                    </label>
+                    <input
+                      id="med-dosage-quick"
+                      type="text"
+                      value={dosage}
+                      onChange={(e) => setDosage(e.target.value)}
+                      placeholder="Например: 400 мг, 5 мл"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)]"
+                    />
+                    {dosageOptions.length > 1 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {dosageOptions.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setDosage(opt)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                              dosage === opt
+                                ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                                : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:border-[var(--accent)]'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label htmlFor="med-expiry-quick" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                      {category === 'natural_remedy' ? 'Хранить до' : 'Срок годности'}
+                    </label>
+                    <input
+                      id="med-expiry-quick"
+                      type="date"
+                      value={expiryDate}
+                      onChange={(e) => setExpiryDate(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-medium text-[var(--text-primary)]"
+                    />
+                  </div>
+                </div>
+
+                {/* Brief care tip preview */}
+                {guideFood && (
+                  <p className="text-xs text-[var(--text-secondary)] bg-[var(--bg-surface-muted)] rounded-xl px-3 py-2">
+                    <strong className="text-[var(--text-primary)]">Как принимать:</strong> {guideFood}
+                  </p>
+                )}
               </div>
             )}
 
-            <div>
-              <label htmlFor="med-indications" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
-                От чего помогает (для поиска по симптомам)
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  id="med-indications"
-                  type="text"
-                  value={indications}
-                  onChange={(e) => setIndications(e.target.value)}
-                  placeholder={
-                    category === 'natural_remedy'
-                      ? 'Например: желудок, иммунитет, спокойный сон'
-                      : 'Например: давление, пульс, от головы'
-                  }
-                  className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
-                />
-                {speechOk && (
-                  <button
-                    type="button"
-                    onClick={() => handleVoiceDictate('indications')}
-                    aria-label="Надиктовать симптомы"
-                    title="Надиктовать голосом"
-                    className={`w-11 min-h-[46px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
-                      listeningField === 'indications'
-                        ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
-                        : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
-                    }`}
-                  >
-                    {listeningField === 'indications' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                  </button>
-                )}
-              </div>
+            {/* Collapsible Manual Fine-Tuning Editor */}
+            <div className="rounded-2xl border border-[var(--border-soft)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowManualEditor((prev) => !prev)}
+                aria-expanded={showManualEditor}
+                className="w-full min-h-[46px] px-4 py-2.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-between gap-2 text-sm font-semibold text-[var(--text-primary)] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-[var(--accent-text)]" />
+                  <span>Изменить параметры вручную (форма, цвет, количество, инструкция)</span>
+                </span>
+                {showManualEditor ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              {showManualEditor && (
+                <div className="p-4 space-y-4 bg-[var(--bg-surface)]">
+                  <PillBuilder
+                    formType={formType}
+                    colorPrimary={colorPrimary}
+                    colorSecondary={colorSecondary}
+                    hasScoreLine={hasScoreLine}
+                    onChange={(next) => {
+                      setFormType(next.form_type);
+                      setColorPrimary(next.color_primary);
+                      setColorSecondary(next.color_secondary);
+                      setHasScoreLine(next.has_score_line);
+                      const preset = FORM_MEASURE_PRESETS[next.form_type];
+                      if (preset) setUnit(preset.unit);
+                    }}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label htmlFor="med-inn" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                        {category === 'natural_remedy' ? 'Растение / основной компонент' : 'Действующее вещество (МНН)'}
+                      </label>
+                      <input
+                        id="med-inn"
+                        type="text"
+                        value={inn}
+                        onChange={(e) => setInn(e.target.value)}
+                        placeholder={
+                          category === 'natural_remedy'
+                            ? 'Например: Семена льна (для проверки совместимости)'
+                            : 'Например: Бисопролол (Bisoprolol)'
+                        }
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="med-qty" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                        {category === 'natural_remedy' ? 'Примерно порций дома' : 'Количество в упаковке'}
+                      </label>
+                      <input
+                        id="med-qty"
+                        type="number"
+                        min={1}
+                        value={quantityTotal}
+                        onChange={(e) => setQuantityTotal(Number(e.target.value))}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="med-unit" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                        Единица измерения
+                      </label>
+                      <input
+                        id="med-unit"
+                        type="text"
+                        value={unit}
+                        onChange={(e) => setUnit(e.target.value)}
+                        placeholder={category === 'natural_remedy' ? 'ст. л., зубчик, стакан, г' : 'табл., капс., мл, доз'}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {(category === 'natural_remedy' ? NATURAL_UNIT_SUGGESTIONS : MED_UNIT_SUGGESTIONS).map((u) => (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => setUnit(u)}
+                            className={`px-2 py-0.5 rounded-lg text-xs font-medium border ${
+                              unit === u
+                                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-text)]'
+                                : 'bg-[var(--bg-surface)] border-[var(--border-soft)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {u}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="med-indications" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                        От чего помогает (для поиска по симптомам)
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          id="med-indications"
+                          type="text"
+                          value={indications}
+                          onChange={(e) => setIndications(e.target.value)}
+                          placeholder="Например: давление, пульс, от головы"
+                          className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                        />
+                        {speechOk && (
+                          <button
+                            type="button"
+                            onClick={() => handleVoiceDictate('indications')}
+                            aria-label="Надиктовать симптомы"
+                            className={`w-11 min-h-[44px] rounded-xl border flex items-center justify-center shrink-0 ${
+                              listeningField === 'indications'
+                                ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                                : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)]'
+                            }`}
+                          >
+                            {listeningField === 'indications' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {category === 'natural_remedy' && (
+                    <div>
+                      <label htmlFor="med-prep" className="block text-sm font-medium text-[var(--text-primary)] mb-1">
+                        Как готовить / принимать (памятка)
+                      </label>
+                      <input
+                        id="med-prep"
+                        type="text"
+                        value={preparationNote}
+                        onChange={(e) => setPreparationNote(e.target.value)}
+                        placeholder="Например: заварить 1 ст. л. кипятком, настоять 20 минут"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)]"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="med-guide-food" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                        Как принимать / с едой
+                      </label>
+                      <input
+                        id="med-guide-food"
+                        type="text"
+                        value={guideFood}
+                        onChange={(e) => setGuideFood(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="med-guide-avoid" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                        С чем нельзя сочетать
+                      </label>
+                      <input
+                        id="med-guide-avoid"
+                        type="text"
+                        value={guideAvoid}
+                        onChange={(e) => setGuideAvoid(e.target.value)}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {formError && (
-              <p className="text-sm font-semibold text-[var(--danger-text)]">{formError}</p>
+              <p role="alert" className="text-sm font-semibold text-[var(--danger-text)]">
+                {formError}
+              </p>
             )}
 
-            <div className="flex flex-wrap justify-end gap-2.5 pt-2">
+            <div className="flex justify-end gap-3 pt-2 border-t border-[var(--border-soft)]">
               <button
                 type="button"
                 onClick={onClose}
-                className="senior-btn min-h-[48px] px-5 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)] font-semibold"
+                className="min-h-[48px] px-5 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] font-semibold"
               >
                 Отмена
               </button>
               <button
                 type="submit"
-                className="senior-btn min-h-[48px] px-6 rounded-2xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold"
+                data-tone="emerald"
+                className="btn-glow senior-btn min-h-[48px] px-6 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] font-semibold inline-flex items-center gap-2"
               >
-                Сохранить в аптечку
+                <Check className="w-5 h-5" />
+                <span>Сохранить в аптечку</span>
               </button>
             </div>
           </form>

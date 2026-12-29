@@ -54,6 +54,14 @@ import {
 } from './utils/emergencyGeo';
 import { resolveMedicationImage } from './utils/medicationImageResolver';
 import { performAutoBackup, type AutoBackupStatus } from './utils/autoBackup';
+import {
+  buildScheduleInferenceSignature,
+  filterAndDeduplicateCandidates,
+  getConditionDismissKey,
+  inferHealthProfileOffline,
+  type HealthProfileInferenceResult,
+} from './utils/healthProfileInference';
+import { inferHealthProfileFromSchedule } from './services/aiClient';
 
 type TabId = NavTabId;
 
@@ -96,9 +104,12 @@ export default function App() {
   } | null>(null);
   const [loadingImageMedIds, setLoadingImageMedIds] = useState<string[]>([]);
   const [autoBackupStatus, setAutoBackupStatus] = useState<AutoBackupStatus | null>(null);
+  const [aiSyncingHealth, setAiSyncingHealth] = useState(false);
+  const [aiCareFocusSummary, setAiCareFocusSummary] = useState<string | undefined>(undefined);
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
   const attemptedMedImageIdsRef = useRef<Set<string>>(new Set());
   const autoBackupTimerRef = useRef<number | null>(null);
+  const lastHealthSigRef = useRef<string>('');
 
   // Detect user's country & local emergency number by IP once on mount
   useEffect(() => {
@@ -317,6 +328,133 @@ export default function App() {
       DEFAULT_FAMILY_MEMBER
     );
   }, [db]);
+
+  const scheduleInferenceSig = useMemo(() => {
+    if (!db || !db.settings.onboarding_completed) return '';
+    const memberCourses = db.courses.filter(
+      (c) => c.is_active && (!c.member_id || c.member_id === activeMember.id),
+    );
+    const memberDiary = db.health_diary.filter(
+      (d) => !d.member_id || d.member_id === activeMember.id,
+    );
+    return buildScheduleInferenceSignature(memberCourses, db.medications, memberDiary);
+  }, [db, activeMember.id]);
+
+  const applyHealthInferenceResult = (result: HealthProfileInferenceResult, memberId: string) => {
+    if (result.careFocusSummary) {
+      setAiCareFocusSummary(result.careFocusSummary);
+    }
+    if (result.newConditions.length === 0 && !result.lifestyleNoteAddition) return;
+
+    setDb((prev) => {
+      if (!prev) return prev;
+      const member = prev.family_members.find((m) => m.id === memberId) || prev.family_members[0];
+      const existingMemberConds = (prev.medical_conditions || []).filter(
+        (c) => !c.member_id || c.member_id === memberId,
+      );
+      const dismissedKeys = prev.dismissed_ai_condition_keys || [];
+      const fresh = filterAndDeduplicateCandidates({
+        candidates: result.newConditions,
+        existingConditions: existingMemberConds,
+        dismissedKeys,
+        chronicConditionsText: member?.chronic_conditions,
+      });
+
+      const nowIso = new Date().toISOString();
+      const todayStr = toIsoDate(new Date());
+      const createdConditions: MedicalCondition[] = fresh.map((item, idx) => ({
+        id: `cond-ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        member_id: memberId,
+        name: item.name,
+        icd_code: item.icd_code,
+        status: item.status,
+        diagnosed_date: todayStr,
+        source: 'schedule_ai',
+        notes: item.notes,
+        ai_inferred: true,
+        inferred_from: item.inferred_from,
+        created_at: nowIso,
+      }));
+
+      let nextMembers = prev.family_members;
+      let nextProfile = prev.profile;
+      const lifestyleAddition = result.lifestyleNoteAddition?.trim();
+      if (lifestyleAddition && member) {
+        const currentNotes = (member.lifestyle_notes || '').trim();
+        if (!currentNotes.toLowerCase().includes(lifestyleAddition.toLowerCase())) {
+          const updatedLifestyle = currentNotes
+            ? `${currentNotes}. ${lifestyleAddition}`
+            : lifestyleAddition;
+          nextMembers = prev.family_members.map((m) =>
+            m.id === member.id ? { ...m, lifestyle_notes: updatedLifestyle } : m,
+          );
+          nextProfile = { ...prev.profile, lifestyle_notes: updatedLifestyle };
+        }
+      }
+
+      if (createdConditions.length === 0 && nextMembers === prev.family_members) {
+        return prev;
+      }
+
+      return {
+        ...prev,
+        family_members: nextMembers,
+        profile: nextProfile,
+        medical_conditions: [...createdConditions, ...(prev.medical_conditions || [])],
+      };
+    });
+  };
+
+  // Automatically & carefully enrich the «Здоровье» health profile whenever active schedules or vitals change
+  useEffect(() => {
+    if (!db || !db.settings.onboarding_completed || !scheduleInferenceSig) return;
+    if (lastHealthSigRef.current === scheduleInferenceSig) return;
+    lastHealthSigRef.current = scheduleInferenceSig;
+
+    const memberId = activeMember.id;
+    const memberCourses = db.courses.filter(
+      (c) => c.is_active && (!c.member_id || c.member_id === memberId),
+    );
+    const memberDiary = db.health_diary.filter((d) => !d.member_id || d.member_id === memberId);
+    const existingMemberConds = (db.medical_conditions || []).filter(
+      (c) => !c.member_id || c.member_id === memberId,
+    );
+
+    // 1. Instant offline clinical baseline (0ms)
+    const instant = inferHealthProfileOffline({
+      courses: memberCourses,
+      medications: db.medications,
+      prescriptions: db.prescriptions,
+      diaryEntries: memberDiary,
+      existingConditions: existingMemberConds,
+      dismissedKeys: db.dismissed_ai_condition_keys || [],
+      member: activeMember,
+    });
+    applyHealthInferenceResult(instant, memberId);
+
+    // 2. Background online AI expert refinement (debounced)
+    let cancelled = false;
+    const snapshotDb = db;
+    const snapshotMember = activeMember;
+    const timer = window.setTimeout(() => {
+      setAiSyncingHealth(true);
+      inferHealthProfileFromSchedule(snapshotDb, snapshotMember)
+        .then((res) => {
+          if (!cancelled) {
+            applyHealthInferenceResult(res, memberId);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setAiSyncingHealth(false);
+        });
+    }, 650);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [scheduleInferenceSig]);
 
   const emergencyInfo = useMemo(
     () => resolveActiveEmergencyInfo(geoEmergency, db?.settings.care.emergency_phone),
@@ -968,11 +1106,41 @@ export default function App() {
   const handleDeleteCondition = (conditionId: string) => {
     setDb((prev) => {
       if (!prev) return prev;
+      const target = (prev.medical_conditions || []).find((c) => c.id === conditionId);
+      const nextDismissed = new Set(prev.dismissed_ai_condition_keys || []);
+      if (target) {
+        nextDismissed.add(getConditionDismissKey(target));
+      }
       return {
         ...prev,
         medical_conditions: (prev.medical_conditions || []).filter((c) => c.id !== conditionId),
+        dismissed_ai_condition_keys: Array.from(nextDismissed),
       };
     });
+  };
+
+  const handleConfirmAiCondition = (conditionId: string) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        medical_conditions: (prev.medical_conditions || []).map((c) =>
+          c.id === conditionId ? { ...c, ai_inferred: false } : c,
+        ),
+      };
+    });
+  };
+
+  const handleRefreshAiHealthProfile = async (): Promise<number> => {
+    if (!db) return 0;
+    setAiSyncingHealth(true);
+    try {
+      const res = await inferHealthProfileFromSchedule(db, activeMember);
+      applyHealthInferenceResult(res, activeMember.id);
+      return res.newConditions.length;
+    } finally {
+      setAiSyncingHealth(false);
+    }
   };
 
   const handleUpdateSettings = (settings: AppSettings) => {
@@ -1148,9 +1316,13 @@ export default function App() {
           <MedicalCardScreen
             db={db}
             activeMember={activeMember}
+            aiSyncingHealth={aiSyncingHealth}
+            aiCareFocusSummary={aiCareFocusSummary}
             onUpdateMember={handleUpdateMember}
             onAddConditions={handleAddConditions}
             onUpdateConditionStatus={handleUpdateConditionStatus}
+            onConfirmAiCondition={handleConfirmAiCondition}
+            onRefreshAiHealthProfile={handleRefreshAiHealthProfile}
             onDeleteCondition={handleDeleteCondition}
           />
         )}

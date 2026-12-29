@@ -466,7 +466,7 @@ export const RecipesScreen: React.FC<RecipesScreenProps> = ({
           {courseSource === 'natural' && (
             <div className="rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] p-3.5 space-y-2">
               <p className="text-xs font-semibold text-[var(--text-primary)]">
-                Добавьте в расписание чай с мёдом, травы, семена или чеснок — алгоритмы и ИИ-помощник учтут их вместе с вашими таблетками и диагнозами (не засоряя «Аптечку»):
+                Чай с мёдом, травы, семена или чеснок в расписании учитываются вместе с вашими препаратами:
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {NATURAL_REMEDY_PRESETS.map((preset) => (
