@@ -1,14 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   Check,
   Clock,
   Lightbulb,
   Loader2,
+  Mic,
+  MicOff,
   Minus,
   Plus,
   Sparkles,
-  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -25,13 +26,11 @@ import {
   getDefaultAvailableFormsFor,
   lookupMedicationOffline,
   normalizeAvailableForms,
+  parseScheduleVoiceInput,
 } from '../utils/medicationLookup';
-import {
-  getPeriodForTime,
-  MEAL_LABELS,
-  PERIOD_LABELS,
-  toIsoDate,
-} from '../utils/scheduleEngine';
+import { MEAL_LABELS, toIsoDate } from '../utils/scheduleEngine';
+import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
+import { DesignerTimePicker } from './DesignerTimePicker';
 import { PillAvatar } from './PillAvatar';
 
 interface QuickAddScheduleModalProps {
@@ -90,6 +89,9 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
   const [colorPrimary, setColorPrimary] = useState<string>('#FFFFFF');
   const [tipNote, setTipNote] = useState<string>('');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const speechOk = isSpeechRecognitionSupported();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -215,6 +217,48 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
     setTimes((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
   };
 
+  const handleVoiceFill = () => {
+    if (listening) {
+      stopVoiceRef.current?.();
+      stopVoiceRef.current = null;
+      setListening(false);
+      return;
+    }
+    setErrorText(null);
+    setListening(true);
+    stopVoiceRef.current = startRussianVoiceInput(
+      (spoken) => {
+        const parsed = parseScheduleVoiceInput(spoken);
+        setNameInput(parsed.name);
+        setSelectedExistingId('');
+        if (parsed.dosage) setDosage(parsed.dosage);
+        if (parsed.times.length > 0) setTimes(parsed.times);
+        if (parsed.mealRelation) setMealRelation(parsed.mealRelation);
+        const instant = lookupMedicationOffline(parsed.name);
+        setAiResult(instant);
+        setFormType(instant.form_type);
+        setAvailableForms(
+          normalizeAvailableForms(instant.form_type, instant.available_forms, instant.category),
+        );
+        setUnit(instant.unit);
+        setDoseAmount(instant.default_dose_amount);
+        if (!parsed.dosage) setDosage(instant.dosage);
+        setDosageOptions(instant.dosage_options);
+        setAiBadgeText(`Заполнено голосом: «${spoken}»`);
+      },
+      () => {
+        setListening(false);
+        stopVoiceRef.current = null;
+      },
+      {
+        extraVocab: existingMedications.map((m) => m.name),
+        apiBaseUrl,
+        onError: (msg) => setErrorText(msg),
+      },
+    );
+    if (!stopVoiceRef.current) setListening(false);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = nameInput.trim();
@@ -300,7 +344,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 overflow-x-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="quick-add-schedule-title"
@@ -308,51 +352,69 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 shadow-xl space-y-5"
+        className="w-full max-w-2xl max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-4 sm:p-6 shadow-xl space-y-4 min-w-0"
       >
-        <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-soft)]">
-          <div>
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-soft)] min-w-0">
+          <div className="min-w-0">
             <h2
               id="quick-add-schedule-title"
-              className="font-display text-xl font-bold text-[var(--text-primary)]"
+              className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)] leading-tight"
             >
               Добавить в график приёма
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Введите название — форма и дозировка подберутся автоматически
+              Введите или продиктуйте — форма, доза и время подберутся автоматически
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Закрыть форму добавления в график"
-            className="w-11 h-11 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] flex items-center justify-center shrink-0"
+            className="w-10 h-10 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* 1. Medication name + quick select from existing pharmacy */}
-        <div className="space-y-2.5">
+        {/* 1. Medication name + Voice Dictation + quick select from existing pharmacy */}
+        <div className="space-y-2.5 min-w-0">
           <label
             htmlFor="quick-med-name"
             className="block text-sm font-semibold text-[var(--text-primary)]"
           >
             Название лекарства или средства
           </label>
-          <input
-            id="quick-med-name"
-            type="text"
-            value={nameInput}
-            onChange={(e) => {
-              setNameInput(e.target.value);
-              setSelectedExistingId('');
-              setErrorText(null);
-            }}
-            placeholder="Например: Магне B6, Сироп Доктор Мом, Аквадетрим, Чай с мёдом"
-            autoFocus
-            className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm sm:text-base font-medium text-[var(--text-primary)]"
-          />
+          <div className="flex items-center gap-2 min-w-0">
+            <input
+              id="quick-med-name"
+              type="text"
+              value={nameInput}
+              onChange={(e) => {
+                setNameInput(e.target.value);
+                setSelectedExistingId('');
+                setErrorText(null);
+              }}
+              placeholder="Анальгин, Креатин, Магне B6, Чай с мёдом..."
+              autoFocus
+              className="flex-1 min-w-0 min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm sm:text-base font-medium text-[var(--text-primary)]"
+            />
+            {speechOk && (
+              <button
+                type="button"
+                onClick={handleVoiceFill}
+                aria-label="Продиктовать препарат и время приёма"
+                title="Продиктовать: например, Анальгин 500 мг в 9 и 21"
+                className={`min-h-[46px] px-3 rounded-xl border font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                  listening
+                    ? 'bg-[var(--danger)] text-white border-[var(--danger)] animate-pulse'
+                    : 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]'
+                }`}
+              >
+                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                <span className="hidden sm:inline">{listening ? 'Слушаю...' : 'Голосом'}</span>
+              </button>
+            )}
+          </div>
 
           {pharmacyMeds.length > 0 && (
             <div className="space-y-1.5">
@@ -531,14 +593,14 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="quick-dose-amount"
                 className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
               >
                 Количество на 1 приём ({unit})
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={() => handleStepDose(-1)}
@@ -554,7 +616,7 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
                   step="any"
                   value={doseAmount}
                   onChange={(e) => setDoseAmount(Math.max(0.1, Number(e.target.value) || 1))}
-                  className="flex-1 min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-center text-[var(--text-primary)]"
+                  className="flex-1 min-w-0 w-0 min-h-[44px] px-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-center text-[var(--text-primary)]"
                 />
                 <button
                   type="button"
@@ -590,58 +652,33 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
           </div>
         </div>
 
-        {/* 3. Intake Times with Automatic Period Detection (Утро / День / Вечер / На ночь) */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Время приёма (автоматически определит часть дня)</span>
-            </label>
+        {/* 3. Designer Colorful Multi-Period Time Picker */}
+        <div className="space-y-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+              <span>Время приёма</span>
+            </span>
             <button
               type="button"
               onClick={handleAddTime}
-              className="min-h-[34px] px-3 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1"
+              className="min-h-[34px] px-3 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Ещё время</span>
             </button>
           </div>
 
-          <div className="space-y-2">
-            {times.map((t, idx) => {
-              const period = getPeriodForTime(t);
-              const periodMeta = PERIOD_LABELS[period];
-              return (
-                <div
-                  key={idx}
-                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]"
-                >
-                  <input
-                    type="time"
-                    value={t}
-                    aria-label={`Время приёма ${idx + 1}`}
-                    onChange={(e) => handleUpdateTime(idx, e.target.value)}
-                    className="min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-base text-[var(--text-primary)]"
-                  />
-                  <span
-                    data-period-badge={period}
-                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)]"
-                  >
-                    {periodMeta.title} ({periodMeta.range})
-                  </span>
-                  {times.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveTime(idx)}
-                      aria-label="Удалить это время"
-                      className="ml-auto w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--danger-text)] flex items-center justify-center"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          <div className="space-y-2.5 min-w-0">
+            {times.map((t, idx) => (
+              <DesignerTimePicker
+                key={idx}
+                value={t}
+                onChange={(nextVal) => handleUpdateTime(idx, nextVal)}
+                canRemove={times.length > 1}
+                onRemove={() => handleRemoveTime(idx)}
+              />
+            ))}
           </div>
         </div>
 
@@ -707,17 +744,17 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
           </p>
         )}
 
-        <div className="flex justify-end gap-3 pt-2 border-t border-[var(--border-soft)]">
+        <div className="flex flex-wrap justify-end gap-2.5 pt-2 border-t border-[var(--border-soft)]">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[46px] px-5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)]"
+            className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] cursor-pointer"
           >
             Отмена
           </button>
           <button
             type="submit"
-            className="min-h-[46px] px-6 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
+            className="min-h-[46px] px-5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Добавить в расписание</span>

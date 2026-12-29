@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   lookupMedicationOffline,
   normalizeAvailableForms,
+  parseScheduleVoiceInput,
 } from './medicationLookup';
 
 describe('medicationLookup — autonomous form detection, available forms, and meaning search', () => {
@@ -16,6 +17,20 @@ describe('medicationLookup — autonomous form detection, available forms, and m
     assert.ok(res.available_forms.includes('capsule'));
     assert.ok(res.available_forms.includes('syrup'));
     assert.equal(res.unit, 'табл.');
+  });
+
+  it('recognizes Анальгин and Креатин accurately in offline pharmacopoeia', () => {
+    const analgin = lookupMedicationOffline('Анальгин');
+    assert.equal(analgin.category, 'medication');
+    assert.equal(analgin.name, 'Анальгин');
+    assert.ok(analgin.inn.toLowerCase().includes('метамизол'));
+    assert.equal(analgin.dosage, '500 мг');
+    assert.equal(analgin.form_type, 'tablet_round');
+
+    const creatine = lookupMedicationOffline('Креатин');
+    assert.equal(creatine.name.toLowerCase().includes('креатин'), true);
+    assert.ok(creatine.dosage.includes('5 г') || creatine.dosage_options.includes('5 г'));
+    assert.ok(creatine.available_forms.includes('sachet'));
   });
 
   it('detects natural remedies (Чай с мёдом) with herbal/infusion available forms and preparation note', () => {
@@ -52,5 +67,13 @@ describe('medicationLookup — autonomous form detection, available forms, and m
     assert.equal(forms[0], 'spray');
     assert.ok(forms.includes('drops'));
     assert.ok(!forms.includes('invalid_form' as never));
+  });
+
+  it('parses spoken Russian schedule phrases with name, dosage, times, and meal relation', () => {
+    const parsed = parseScheduleVoiceInput('Креатин 5 г утром в 8:30 и вечером в 20:00 после еды');
+    assert.ok(parsed.name.toLowerCase().includes('креатин'));
+    assert.equal(parsed.dosage, '5 г');
+    assert.deepEqual(parsed.times, ['08:30', '20:00']);
+    assert.equal(parsed.mealRelation, 'after_meal');
   });
 });

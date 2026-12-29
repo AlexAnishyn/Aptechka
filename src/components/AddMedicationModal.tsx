@@ -124,7 +124,9 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   const [guideAvoid, setGuideAvoid] = useState('');
   const [guideDoctor, setGuideDoctor] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [listeningField, setListeningField] = useState<'name' | 'indications' | null>(null);
+  const voiceStopRef = useRef<(() => void) | null>(null);
 
   const speechOk = isSpeechRecognitionSupported();
 
@@ -282,7 +284,13 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
   };
 
   const handleVoiceDictate = (field: 'name' | 'indications') => {
-    if (listeningField) return;
+    setVoiceError(null);
+    if (listeningField) {
+      voiceStopRef.current?.();
+      voiceStopRef.current = null;
+      setListeningField(null);
+      return;
+    }
     setListeningField(field);
     const stop = startRussianVoiceInput(
       (transcript) => {
@@ -292,9 +300,20 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
           setIndications(transcript);
         }
       },
-      () => setListeningField(null),
-      { apiBaseUrl },
+      () => {
+        voiceStopRef.current = null;
+        setListeningField(null);
+      },
+      {
+        apiBaseUrl,
+        onError: (msg) => {
+          setVoiceError(msg);
+          voiceStopRef.current = null;
+          setListeningField(null);
+        },
+      },
     );
+    voiceStopRef.current = stop;
     if (!stop) setListeningField(null);
   };
 
@@ -629,12 +648,12 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 overflow-x-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-med-title"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 shadow-xl space-y-5">
+      <div className="w-full max-w-2xl min-w-0 max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-4 sm:p-6 shadow-xl space-y-5">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 id="add-med-title" className="font-display text-xl font-bold text-[var(--text-primary)]">
@@ -1003,6 +1022,12 @@ export const AddMedicationModal: React.FC<AddMedicationModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {voiceError && (
+                <p role="alert" className="text-xs font-semibold text-[var(--danger-text)]">
+                  {voiceError}
+                </p>
+              )}
 
               {/* Quick example chips when empty */}
               {!name.trim() && (

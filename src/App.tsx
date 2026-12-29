@@ -53,7 +53,11 @@ import {
   type EmergencyCountryInfo,
 } from './utils/emergencyGeo';
 import { resolveMedicationImage } from './utils/medicationImageResolver';
-import { performAutoBackup, type AutoBackupStatus } from './utils/autoBackup';
+import {
+  AUTO_BACKUP_INTERVAL_MS,
+  performAutoBackup,
+  type AutoBackupStatus,
+} from './utils/autoBackup';
 import {
   buildScheduleInferenceSignature,
   filterAndDeduplicateCandidates,
@@ -61,7 +65,7 @@ import {
   inferHealthProfileOffline,
   type HealthProfileInferenceResult,
 } from './utils/healthProfileInference';
-import { inferHealthProfileFromSchedule } from './services/aiClient';
+import { buildSmartPrescriptionTimes } from './utils/prescriptionScheduler';
 
 type TabId = NavTabId;
 
@@ -89,7 +93,6 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<TabId>('today');
-  const [openNewCourseSignal] = useState(0);
   const [showAddMed, setShowAddMed] = useState(false);
   const [showQuickAddSchedule, setShowQuickAddSchedule] = useState(false);
   const [showAlarmSettings, setShowAlarmSettings] = useState(false);
@@ -104,12 +107,16 @@ export default function App() {
   } | null>(null);
   const [loadingImageMedIds, setLoadingImageMedIds] = useState<string[]>([]);
   const [autoBackupStatus, setAutoBackupStatus] = useState<AutoBackupStatus | null>(null);
-  const [aiSyncingHealth, setAiSyncingHealth] = useState(false);
   const [aiCareFocusSummary, setAiCareFocusSummary] = useState<string | undefined>(undefined);
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
   const attemptedMedImageIdsRef = useRef<Set<string>>(new Set());
-  const autoBackupTimerRef = useRef<number | null>(null);
+  const latestDbRef = useRef<AptetchkaDatabase | null>(db);
   const lastHealthSigRef = useRef<string>('');
+
+  // Reset scroll to top cleanly whenever switching between main tabs
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
 
   // Detect user's country & local emergency number by IP once on mount
   useEffect(() => {
@@ -139,29 +146,38 @@ export default function App() {
     };
   }, []);
 
-  // Persist every update to IndexedDB (+ lightweight mirror) and schedule debounced safe-folder auto-backup
+  // Persist every update to IndexedDB (+ lightweight mirror) immediately
   useEffect(() => {
+    latestDbRef.current = db;
     if (!db) return;
     saveDatabase(db);
+  }, [db]);
 
-    if (!db.settings.onboarding_completed) return;
-    if (autoBackupTimerRef.current !== null) {
-      window.clearTimeout(autoBackupTimerRef.current);
-    }
-    autoBackupTimerRef.current = window.setTimeout(() => {
-      performAutoBackup(db, db.settings.api_base_url)
+  // Strict 10-minute automatic rolling backup (initial snapshot on entry + every 10 minutes)
+  const onboardingReady = Boolean(db?.settings.onboarding_completed);
+  useEffect(() => {
+    if (!onboardingReady) return;
+    let active = true;
+
+    const runSnapshot = () => {
+      const current = latestDbRef.current;
+      if (!current || !current.settings.onboarding_completed) return;
+      performAutoBackup(current, current.settings.api_base_url)
         .then((status) => {
-          if (status) setAutoBackupStatus(status);
+          if (active && status) setAutoBackupStatus(status);
         })
         .catch(() => {});
-    }, 1200);
+    };
+
+    const initialTimer = window.setTimeout(runSnapshot, 2500);
+    const intervalId = window.setInterval(runSnapshot, AUTO_BACKUP_INTERVAL_MS);
 
     return () => {
-      if (autoBackupTimerRef.current !== null) {
-        window.clearTimeout(autoBackupTimerRef.current);
-      }
+      active = false;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
     };
-  }, [db]);
+  }, [onboardingReady]);
 
   // Automatically resolve real internet photos (or AI-synthesized pack images) for pharmacy medications missing a photo
   useEffect(() => {
@@ -420,7 +436,7 @@ export default function App() {
       (c) => !c.member_id || c.member_id === memberId,
     );
 
-    // 1. Instant offline clinical baseline (0ms)
+    // Real-time automatic clinical profile sync whenever courses/prescriptions/vitals change
     const instant = inferHealthProfileOffline({
       courses: memberCourses,
       medications: db.medications,
@@ -431,29 +447,6 @@ export default function App() {
       member: activeMember,
     });
     applyHealthInferenceResult(instant, memberId);
-
-    // 2. Background online AI expert refinement (debounced)
-    let cancelled = false;
-    const snapshotDb = db;
-    const snapshotMember = activeMember;
-    const timer = window.setTimeout(() => {
-      setAiSyncingHealth(true);
-      inferHealthProfileFromSchedule(snapshotDb, snapshotMember)
-        .then((res) => {
-          if (!cancelled) {
-            applyHealthInferenceResult(res, memberId);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setAiSyncingHealth(false);
-        });
-    }, 650);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
   }, [scheduleInferenceSig]);
 
   const emergencyInfo = useMemo(
@@ -777,50 +770,6 @@ export default function App() {
       });
   };
 
-  const handleAddCourse = (courseInput: Omit<Course, 'id'>) => {
-    const newCourse: Course = {
-      ...courseInput,
-      member_id: courseInput.member_id || activeMember.id,
-      id: `course-${Date.now()}`,
-    };
-    setDb((prev) => (prev ? { ...prev, courses: [newCourse, ...prev.courses] } : prev));
-  };
-
-  const handleAddNaturalRemedyCourse = (payload: {
-    medication: Omit<Medication, 'id' | 'created_at'>;
-    course: Omit<Course, 'id' | 'medication_id'>;
-  }) => {
-    const nowTs = Date.now();
-    setDb((prev) => {
-      if (!prev) return prev;
-      const existing = prev.medications.find(
-        (m) => m.name.trim().toLowerCase() === payload.medication.name.trim().toLowerCase(),
-      );
-      const medId = existing ? existing.id : `med-nat-${nowTs}`;
-      const nextMeds = existing
-        ? prev.medications
-        : [
-            {
-              ...payload.medication,
-              id: medId,
-              created_at: new Date(nowTs).toISOString(),
-            },
-            ...prev.medications,
-          ];
-      const newCourse: Course = {
-        ...payload.course,
-        id: `course-nat-${nowTs}`,
-        member_id: payload.course.member_id || activeMember.id,
-        medication_id: medId,
-      };
-      return {
-        ...prev,
-        medications: nextMeds,
-        courses: [newCourse, ...prev.courses],
-      };
-    });
-  };
-
   const handleToggleCourseActive = (courseId: string) => {
     setDb((prev) => {
       if (!prev) return prev;
@@ -850,62 +799,95 @@ export default function App() {
     imageSrc: string;
     items: PrescribedItemDraft[];
     diagnosesToAdd?: ExtractedDiagnosisCandidate[];
-  }) => {
-    setDb((prev) => {
-      if (!prev) return prev;
-      const rxId = `rx-${Date.now()}`;
-      const todayStr = toIsoDate(new Date());
-      const newMedications = [...prev.medications];
-      const newCourses = [...prev.courses];
+  }): { adjustments: string[]; addedDiagnoses: number } => {
+    const collectedAdjustments: string[] = [];
+    let addedDiagnosesCount = 0;
 
-      for (const item of payload.items) {
-        let med = newMedications.find(
-          (m) => m.name.toLowerCase() === item.name.toLowerCase(),
-        );
-        if (!med) {
-          med = {
-            id: `med-rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: item.name,
-            inn: item.inn || item.name,
-            dosage: item.dosage || 'по рецепту',
-            form_type: item.name.toLowerCase().includes('капл') ? 'drops' : 'tablet_round',
-            color_primary: '#FFFFFF',
-            has_score_line: true,
-            quantity_current: item.times_per_day * item.duration_days,
-            quantity_total: item.times_per_day * item.duration_days,
-            unit: item.name.toLowerCase().includes('капл') ? 'флак.' : 'табл.',
-            expiry_date: '2028-01-01',
-            indications: 'Назначено врачом по рецепту',
-            simple_guide: {
-              purpose: `Назначено врачом (${payload.doctorInfo}).`,
-              with_food: `Режим приёма: ${item.dose_text}.`,
-              avoid: 'Соблюдайте длительность курса и не пропускайте приёмы.',
-              see_doctor: 'При появлении сыпи или ухудшении самочувствия.',
-            },
-            created_at: new Date().toISOString(),
-          };
-          newMedications.unshift(med);
-        }
+    if (db) {
+      const existingMemberConds = (db.medical_conditions || []).filter(
+        (c) => !c.member_id || c.member_id === activeMember.id,
+      );
+      addedDiagnosesCount = filterNewDiagnosisCandidates(
+        payload.diagnosesToAdd || [],
+        existingMemberConds,
+      ).length;
+    }
 
-        const endDt = new Date();
-        endDt.setDate(endDt.getDate() + Math.max(1, item.duration_days) - 1);
-        newCourses.unshift({
-          id: `course-rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          member_id: activeMember.id,
-          medication_id: med.id,
-          prescription_id: rxId,
-          dose_amount: 1,
-          dose_text: item.dose_text || '1 приём',
-          meal_relation: item.meal_relation,
-          times: item.suggested_times.length > 0 ? item.suggested_times : ['09:00'],
-          days_of_week: [1, 2, 3, 4, 5, 6, 7],
-          start_date: todayStr,
-          end_date: toIsoDate(endDt),
-          is_critical: false,
-          is_active: true,
-        });
+    const rxId = `rx-${Date.now()}`;
+    const todayStr = toIsoDate(new Date());
+    const baseMeds = [...(db?.medications || [])];
+    const baseCourses = [...(db?.courses || [])];
+    const stagedMeds: Medication[] = [];
+    const stagedCourses: Course[] = [];
+
+    for (const item of payload.items) {
+      let med = [...stagedMeds, ...baseMeds].find(
+        (m) => m.name.toLowerCase() === item.name.toLowerCase(),
+      );
+      if (!med) {
+        med = {
+          id: `med-rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: item.name,
+          inn: item.inn || item.name,
+          dosage: item.dosage || 'по рецепту',
+          form_type: item.name.toLowerCase().includes('капл') ? 'drops' : 'tablet_round',
+          color_primary: '#FFFFFF',
+          has_score_line: true,
+          quantity_current: 0,
+          quantity_total: Math.max(1, item.times_per_day * item.duration_days),
+          unit: item.name.toLowerCase().includes('капл') ? 'флак.' : 'табл.',
+          expiry_date: '2028-01-01',
+          in_pharmacy: true,
+          indications: 'Назначено врачом по рецепту',
+          simple_guide: {
+            purpose: `Назначено врачом (${payload.doctorInfo}).`,
+            with_food: `Режим приёма: ${item.dose_text}.`,
+            avoid: 'Соблюдайте длительность курса и не пропускайте приёмы.',
+            see_doctor: 'При появлении сыпи или ухудшении самочувствия.',
+          },
+          created_at: new Date().toISOString(),
+        };
+        stagedMeds.unshift(med);
       }
 
+      const rawTimes = item.suggested_times.length > 0 ? item.suggested_times : ['09:00'];
+      const smart = buildSmartPrescriptionTimes(
+        {
+          name: med.name,
+          inn: med.inn,
+          times: rawTimes,
+          meal_relation: item.meal_relation,
+        },
+        [...stagedCourses, ...baseCourses].filter(
+          (c) => c.is_active && (!c.member_id || c.member_id === activeMember.id),
+        ),
+        [...stagedMeds, ...baseMeds],
+      );
+      if (smart.adjustments.length > 0) {
+        collectedAdjustments.push(...smart.adjustments);
+      }
+
+      const endDt = new Date();
+      endDt.setDate(endDt.getDate() + Math.max(1, item.duration_days) - 1);
+      stagedCourses.unshift({
+        id: `course-rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        member_id: activeMember.id,
+        medication_id: med.id,
+        prescription_id: rxId,
+        dose_amount: 1,
+        dose_text: item.dose_text || '1 приём',
+        meal_relation: item.meal_relation,
+        times: smart.times,
+        days_of_week: [1, 2, 3, 4, 5, 6, 7],
+        start_date: todayStr,
+        end_date: toIsoDate(endDt),
+        is_critical: false,
+        is_active: true,
+      });
+    }
+
+    setDb((prev) => {
+      if (!prev) return prev;
       const newRx = {
         id: rxId,
         member_id: activeMember.id,
@@ -917,7 +899,6 @@ export default function App() {
         created_at: new Date().toISOString(),
       };
 
-      // Auto-add any checked diagnoses from prescription into Medical Card
       const existingMemberConds = (prev.medical_conditions || []).filter(
         (c) => !c.member_id || c.member_id === activeMember.id,
       );
@@ -940,12 +921,17 @@ export default function App() {
 
       return {
         ...prev,
-        medications: newMedications,
-        courses: newCourses,
+        medications: [...stagedMeds, ...prev.medications],
+        courses: [...stagedCourses, ...prev.courses],
         prescriptions: [newRx, ...prev.prescriptions],
         medical_conditions: [...addedConditions, ...(prev.medical_conditions || [])],
       };
     });
+
+    return {
+      adjustments: collectedAdjustments,
+      addedDiagnoses: addedDiagnosesCount,
+    };
   };
 
   const handleAppendMessages = (
@@ -1131,20 +1117,25 @@ export default function App() {
     });
   };
 
-  const handleRefreshAiHealthProfile = async (): Promise<number> => {
-    if (!db) return 0;
-    setAiSyncingHealth(true);
-    try {
-      const res = await inferHealthProfileFromSchedule(db, activeMember);
-      applyHealthInferenceResult(res, activeMember.id);
-      return res.newConditions.length;
-    } finally {
-      setAiSyncingHealth(false);
-    }
-  };
-
   const handleUpdateSettings = (settings: AppSettings) => {
     setDb((prev) => (prev ? { ...prev, settings } : prev));
+  };
+
+  const handleUpdateEmergencyPhone = (phone: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              care: {
+                ...prev.settings.care,
+                emergency_phone: phone,
+              },
+            },
+          }
+        : prev,
+    );
   };
 
   const handleUpdateRelativeShares = (relativeShares: RelativeShareGrant[]) => {
@@ -1190,10 +1181,10 @@ export default function App() {
   };
 
   return (
-    <div className={`min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors ${db.settings.senior_mode ? 'senior-mode' : ''}`}>
+    <div className={`min-h-screen w-full max-w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors ${db.settings.senior_mode ? 'senior-mode' : ''}`}>
       {/* Top Bar: Clean 3-Zone Contract (Aptechka Logo — 5 Colorful Designer Tabs — Settings) */}
-      <header className="sticky top-0 z-30 h-[62px] lg:h-[68px] bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-soft)]">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="sticky top-0 z-30 h-[62px] lg:h-[68px] w-full bg-[var(--bg-surface)]/95 backdrop-blur-md border-b border-[var(--border-soft)]">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6 min-w-0">
           <a
             href="#top"
             onClick={(e) => {
@@ -1271,7 +1262,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main id="top" className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 lg:pb-10">
+      <main id="top" className="w-full max-w-7xl mx-auto min-w-0 px-3 sm:px-6 py-4 sm:py-7 pb-26 lg:pb-10">
         {activeTab === 'today' && (
           <TodayScreen
             db={db}
@@ -1283,6 +1274,7 @@ export default function App() {
             onSnoozeDose={handleSnoozeDose}
             onRecordPrnIntake={handleRecordPrnIntake}
             onAddDiaryEntry={handleAddDiaryEntry}
+            onUpdateEmergencyPhone={handleUpdateEmergencyPhone}
             onOpenAlarmSettings={() => setShowAlarmSettings(true)}
             onOpenQuickAdd={() => setShowQuickAddSchedule(true)}
           />
@@ -1303,9 +1295,6 @@ export default function App() {
           <RecipesScreen
             db={db}
             activeMember={activeMember}
-            openNewCourseSignal={openNewCourseSignal}
-            onAddCourse={handleAddCourse}
-            onAddNaturalRemedyCourse={handleAddNaturalRemedyCourse}
             onToggleCourseActive={handleToggleCourseActive}
             onDeleteCourse={handleDeleteCourse}
             onConfirmPrescription={handleConfirmPrescription}
@@ -1316,14 +1305,13 @@ export default function App() {
           <MedicalCardScreen
             db={db}
             activeMember={activeMember}
-            aiSyncingHealth={aiSyncingHealth}
             aiCareFocusSummary={aiCareFocusSummary}
             onUpdateMember={handleUpdateMember}
             onAddConditions={handleAddConditions}
             onUpdateConditionStatus={handleUpdateConditionStatus}
             onConfirmAiCondition={handleConfirmAiCondition}
-            onRefreshAiHealthProfile={handleRefreshAiHealthProfile}
             onDeleteCondition={handleDeleteCondition}
+            onAddDiaryEntry={handleAddDiaryEntry}
           />
         )}
 
@@ -1338,10 +1326,10 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom 5-Tab Bar with Colorful Category Icons & Active Glow */}
+      {/* Mobile Fixed Bottom 5-Tab Bar with Enlarged Colorful Category Icons & Active Glow */}
       <nav
         aria-label="Нижняя навигация"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[68px] px-1.5 py-1.5 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-soft)] grid grid-cols-5 items-center gap-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[74px] px-1.5 py-1.5 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-soft)] grid grid-cols-5 items-center gap-1"
       >
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
@@ -1353,12 +1341,14 @@ export default function App() {
               data-active={active ? 'true' : undefined}
               aria-current={active ? 'page' : undefined}
               onClick={() => setActiveTab(item.id)}
-              className={`nav-cat-btn h-full rounded-xl border flex flex-col items-center justify-center gap-0.5 px-0.5 ${
+              className={`nav-cat-btn h-full min-w-0 rounded-xl border flex flex-col items-center justify-center gap-0.5 px-0.5 ${
                 active ? 'font-bold' : 'font-semibold'
               }`}
             >
-              <NavCategoryIcon tab={item.id} size={22} active={active} />
-              <span className="text-[10px] leading-tight whitespace-nowrap">{item.label}</span>
+              <NavCategoryIcon tab={item.id} size={24} active={active} />
+              <span className="text-[11px] leading-tight tracking-[-0.01em] whitespace-nowrap">
+                {item.label}
+              </span>
             </button>
           );
         })}

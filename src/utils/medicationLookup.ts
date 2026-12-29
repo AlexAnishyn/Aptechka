@@ -720,6 +720,645 @@ const LOCAL_PHARMACOPOEIA: LocalMedEntry[] = [
       see_doctor: 'При обострении болезней ЖКТ или приёме кроворазжижающих средств.',
     },
   },
+  {
+    match: /анальгин|метамизол|баралгин|темпалгин|analgin|metamizol/i,
+    name: 'Анальгин',
+    inn: 'Метамизол натрия (Metamizole sodium)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'ampoule', 'tablet_oval'],
+    dosage: '500 мг',
+    dosage_options: ['500 мг', '1000 мг (2 табл.)'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 20,
+    indications: 'Головная, зубная, мышечная боль, лихорадка',
+    simple_guide: {
+      purpose: 'Быстро снимает умеренную и сильную боль, помогает снизить жар.',
+      with_food: 'Принимайте после еды, запивая полным стаканом воды.',
+      avoid: 'Не принимайте длительными курсами без врача; не сочетайте с алкоголем.',
+      see_doctor: 'Если боль не проходит более 3 дней или температура держится выше 38,5 °C.',
+    },
+  },
+  {
+    match: /креатин|creatin/i,
+    name: 'Креатин моногидрат',
+    inn: 'Креатин моногидрат (Creatine monohydrate)',
+    category: 'medication',
+    form_type: 'sachet',
+    available_forms: ['sachet', 'capsule', 'tablet_oval'],
+    dosage: '5 г',
+    dosage_options: ['3 г', '5 г', '1000 мг (капс.)'],
+    unit: 'порц.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 60,
+    indications: 'Поддержка мышечной энергии, силы и восстановления при нагрузках',
+    simple_guide: {
+      purpose: 'Повышает запас энергии в мышцах и ускоряет восстановление после нагрузок.',
+      with_food: 'Размешайте 3–5 г в стакане воды или сока, принимайте ежедневно с едой или после тренировки.',
+      avoid: 'Обязательно пейте достаточно чистой воды в течение дня (плюс 0,5–1 л к обычной норме).',
+      see_doctor: 'При заболеваниях почек обязательно проконсультируйтесь с врачом перед курсом.',
+    },
+  },
+  {
+    match: /цитрамон|citramon/i,
+    name: 'Цитрамон П',
+    inn: 'Ацетилсалициловая кислота + Парацетамол + Кофеин',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'tablet_oval'],
+    dosage: '1 табл.',
+    dosage_options: ['1 табл.', '2 табл.'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#B68B6B',
+    quantity_in_pack: 20,
+    indications: 'Головная боль, пониженное давление, усталость',
+    simple_guide: {
+      purpose: 'Снимает головную боль и мягко тонизирует за счёт кофеина.',
+      with_food: 'Принимайте строго после еды, запивая водой.',
+      avoid: 'Не принимайте при повышенном давлении, язве желудка и на ночь.',
+      see_doctor: 'Если головные боли возникают чаще 2 раз в неделю.',
+    },
+  },
+  {
+    match: /пенталгин|pentalgin/i,
+    name: 'Пенталгин',
+    inn: 'Парацетамол + Напроксен + Кофеин + Дротаверин + Фенирамин',
+    category: 'medication',
+    form_type: 'tablet_oval',
+    available_forms: ['tablet_oval', 'tablet_round'],
+    dosage: '1 табл.',
+    dosage_options: ['1 табл.'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#7AC9A7',
+    quantity_in_pack: 24,
+    indications: 'Головная, зубная, суставная боль и спазмы',
+    simple_guide: {
+      purpose: 'Комбинированное обезболивающее и спазмолитическое действие.',
+      with_food: 'После еды, запивая стаканом воды. Не более 4 таблеток в сутки.',
+      avoid: 'Не совмещайте с другими средствами, содержащими парацетамол или кофеин.',
+      see_doctor: 'Если боль сохраняется дольше 3–5 дней.',
+    },
+  },
+  {
+    match: /кеторол|кетанов|кеторолак|кетонал|кетопрофен/i,
+    name: 'Кеторол (Кеторолак)',
+    inn: 'Кеторолак / Кетопрофен (Ketorolac)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'ointment', 'ampoule', 'capsule'],
+    dosage: '10 мг',
+    dosage_options: ['10 мг', '100 мг (Кетонал)'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#5A9E7D',
+    quantity_in_pack: 20,
+    indications: 'Сильная зубная, послеоперационная, мышечная или суставная боль',
+    simple_guide: {
+      purpose: 'Сильное обезболивающее и противовоспалительное средство кратковременного приёма.',
+      with_food: 'Строго после еды, запивая водой. Курс не более 5 дней.',
+      avoid: 'Не совмещайте с ибупрофеном, аспирином, нимесилом и алкоголем.',
+      see_doctor: 'При болях в желудке или если боль требует приёма дольше 3–5 дней.',
+    },
+  },
+  {
+    match: /нимесил|найз|нимесулид|nimesil/i,
+    name: 'Нимесил (Нимесулид)',
+    inn: 'Нимесулид (Nimesulide)',
+    category: 'medication',
+    form_type: 'sachet',
+    available_forms: ['sachet', 'tablet_round', 'ointment'],
+    dosage: '100 мг',
+    dosage_options: ['100 мг'],
+    unit: 'пак.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#F5D76E',
+    quantity_in_pack: 9,
+    indications: 'Острая боль, воспаление суставов, спины, зубная боль',
+    simple_guide: {
+      purpose: 'Снимает острую боль и воспаление.',
+      with_food: 'Растворите пакетик в стакане тёплой воды и выпейте сразу после еды.',
+      avoid: 'Не принимайте натощак и не сочетайте с другими НПВС.',
+      see_doctor: 'Если требуется приём дольше 5–7 дней или есть болезни печени/ЖКТ.',
+    },
+  },
+  {
+    match: /^аспирин(?!\s*кардио)|ацетилсалицил/i,
+    name: 'Аспирин',
+    inn: 'Ацетилсалициловая кислота (Acetylsalicylic acid)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'effervescent', 'tablet_oval'],
+    dosage: '500 мг',
+    dosage_options: ['100 мг', '500 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 20,
+    indications: 'Боль, воспаление, повышенная температура',
+    simple_guide: {
+      purpose: 'Облегчает боль, снижает жар и уменьшает воспаление.',
+      with_food: 'Строго после еды, запивая полным стаканом воды.',
+      avoid: 'Противопоказан детям до 15 лет при ОРВИ и при обострении язвы желудка.',
+      see_doctor: 'При болях в животе, изжоге или температуре дольше 3 дней.',
+    },
+  },
+  {
+    match: /омега[\s-]*3|рыбий\s*жир|omega/i,
+    name: 'Омега-3',
+    inn: 'Полиненасыщенные жирные кислоты EPA + DHA (Omega-3)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'syrup'],
+    dosage: '1000 мг',
+    dosage_options: ['1000 мг', '950 мг', '2000 мг'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#F5D76E',
+    quantity_in_pack: 60,
+    indications: 'Поддержка сердца, сосудов, зрения и суставов',
+    simple_guide: {
+      purpose: 'Поддерживает здоровье сосудов, сердца, мозга и обмен липидов.',
+      with_food: 'Во время основного приёма пищи, запивая водой.',
+      avoid: 'Храните в прохладном тёмном месте; осторожно при приёме антикоагулянтов.',
+      see_doctor: 'При аллергии на рыбу или перед оперативными вмешательствами.',
+    },
+  },
+  {
+    match: /коллаген|collagen/i,
+    name: 'Коллаген',
+    inn: 'Гидролизованный коллаген (Hydrolyzed Collagen)',
+    category: 'medication',
+    form_type: 'sachet',
+    available_forms: ['sachet', 'capsule', 'tablet_oval', 'syrup'],
+    dosage: '5 г',
+    dosage_options: ['5 г', '10 г', '1000 мг'],
+    unit: 'порц.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#F5EFE2',
+    quantity_in_pack: 30,
+    indications: 'Поддержка суставов, связок, кожи и волос',
+    simple_guide: {
+      purpose: 'Источник аминокислот для хрящевой ткани, связок и кожи.',
+      with_food: 'Лучше усваивается за 20–30 минут до еды в сочетании с витамином C.',
+      avoid: 'Не растворяйте в кипятке — используйте воду или сок комнатной температуры.',
+      see_doctor: 'При аллергии на животный или морской белок.',
+    },
+  },
+  {
+    match: /протеин|сывороточн.*белок|whey|protein/i,
+    name: 'Протеин (Сывороточный белок)',
+    inn: 'Концентрат/изолят сывороточного белка (Whey Protein)',
+    category: 'medication',
+    form_type: 'sachet',
+    available_forms: ['sachet', 'food_remedy'],
+    dosage: '30 г',
+    dosage_options: ['25 г', '30 г'],
+    unit: 'порц.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#F5EFE2',
+    quantity_in_pack: 30,
+    indications: 'Восполнение суточной нормы белка и восстановление мышц',
+    simple_guide: {
+      purpose: 'Помогает добрать суточную норму белка и восстановиться после тренировок.',
+      with_food: 'Смешайте 1 мерную ложку с 200–300 мл воды или молока.',
+      avoid: 'Учитывайте непереносимость лактозы (при необходимости выбирайте изолят).',
+      see_doctor: 'При хронических заболеваниях почек согласуйте норму белка с врачом.',
+    },
+  },
+  {
+    match: /витамин\s*[cс]|аскорбинов/i,
+    name: 'Витамин C',
+    inn: 'Аскорбиновая кислота (Ascorbic acid)',
+    category: 'medication',
+    form_type: 'effervescent',
+    available_forms: ['effervescent', 'tablet_round', 'capsule', 'sachet'],
+    dosage: '500 мг',
+    dosage_options: ['250 мг', '500 мг', '1000 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#F0A85B',
+    quantity_in_pack: 20,
+    indications: 'Поддержка иммунитета, сосудов и антиоксидантная защита',
+    simple_guide: {
+      purpose: 'Укрепляет иммунитет и сосудистую стенку, помогает усвоению железа.',
+      with_food: 'Принимайте после еды, чтобы не раздражать слизистую желудка.',
+      avoid: 'Не превышайте 1000 мг в сутки без назначения при склонности к камням в почках.',
+      see_doctor: 'При болях в желудке или аллергической сыпи.',
+    },
+  },
+  {
+    match: /витамин\s*[bв]\s*12|цианокобаламин|метилкобаламин|мильгамма|нейромультивит/i,
+    name: 'Витамин B12',
+    inn: 'Цианокобаламин / Метилкобаламин (Vitamin B12)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'capsule', 'drops', 'ampoule'],
+    dosage: '500 мкг',
+    dosage_options: ['250 мкг', '500 мкг', '1000 мкг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#F2B8C6',
+    quantity_in_pack: 60,
+    indications: 'Поддержка нервной системы, кроветворения и энергии',
+    simple_guide: {
+      purpose: 'Участвует в кроветворении и поддерживает здоровье нервных волокон.',
+      with_food: 'Утром во время завтрака.',
+      avoid: 'При длительном приёме контролируйте уровень B12 по анализу крови.',
+      see_doctor: 'При онемении конечностей или выраженной слабости.',
+    },
+  },
+  {
+    match: /цинк|цинктерал|zinc/i,
+    name: 'Цинк',
+    inn: 'Цинка пиколинат / хелат (Zinc)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'capsule', 'effervescent'],
+    dosage: '25 мг',
+    dosage_options: ['15 мг', '25 мг', '50 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 60,
+    indications: 'Иммунитет, кожа, волосы и восстановление тканей',
+    simple_guide: {
+      purpose: 'Поддерживает иммунную систему, кожу и обмен веществ.',
+      with_food: 'Строго после плотной еды — натощак цинк часто вызывает тошноту.',
+      avoid: 'Разносите по времени (минимум 2 часа) с препаратами железа и кальция.',
+      see_doctor: 'Не принимайте высокие дозы дольше 1–2 месяцев без анализа.',
+    },
+  },
+  {
+    match: /железо|сорбифер|феррум\s*лек|мальтофер|тотема|тардиферон/i,
+    name: 'Препарат железа (Сорбифер / Феррум Лек)',
+    inn: 'Железа сульфат / гидроксид (Iron)',
+    category: 'medication',
+    form_type: 'tablet_oval',
+    available_forms: ['tablet_oval', 'capsule', 'syrup', 'drops'],
+    dosage: '100 мг',
+    dosage_options: ['50 мг', '100 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#DE6B5D',
+    quantity_in_pack: 30,
+    indications: 'Восполнение дефицита железа и ферритина, анемия',
+    simple_guide: {
+      purpose: 'Повышает уровень гемоглобина и запасов железа (ферритина).',
+      with_food: 'Лучше усваивается с водой или витамином C; не запивайте чаем, кофе и молоком.',
+      avoid: 'Выдержите интервал 2 часа от кальция, магния, молочных продуктов и антацидов.',
+      see_doctor: 'Контролируйте ферритин и гемоглобин через 1–2 месяца курса.',
+    },
+  },
+  {
+    match: /кальций|кальцемин|кальций[\s-]*д3|кальций[\s-]*d3/i,
+    name: 'Кальций D3',
+    inn: 'Кальция карбонат/цитрат + Колекальциферол',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'tablet_oval', 'capsule'],
+    dosage: '500 мг',
+    dosage_options: ['500 мг', '1000 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 60,
+    indications: 'Укрепление костей и зубов, профилактика остеопороза',
+    simple_guide: {
+      purpose: 'Восполняет потребность в кальции и поддерживает плотность костной ткани.',
+      with_food: 'Во время ужина или основного приёма пищи.',
+      avoid: 'Разносите на 2 часа с железом, цинком и L-тироксином.',
+      see_doctor: 'При мочекаменной болезни обязательно согласуйте приём с врачом.',
+    },
+  },
+  {
+    match: /коэнзим|кудесан|coq10|q10/i,
+    name: 'Коэнзим Q10',
+    inn: 'Убихинон (Ubiquinone / CoQ10)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'drops', 'tablet_round'],
+    dosage: '100 мг',
+    dosage_options: ['30 мг', '60 мг', '100 мг'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#F0A85B',
+    quantity_in_pack: 30,
+    indications: 'Поддержка сердца, клеточной энергии и при приёме статинов',
+    simple_guide: {
+      purpose: 'Поддерживает выработку энергии в сердечной мышце и снижает утомляемость.',
+      with_food: 'Утром или днём во время еды, содержащей жиры.',
+      avoid: 'Не принимайте поздно вечером — может слегка бодрить.',
+      see_doctor: 'При приёме варфарина согласуйте с врачом.',
+    },
+  },
+  {
+    match: /мелатонин|мелаксен|велсон|соннован|melatonin/i,
+    name: 'Мелатонин',
+    inn: 'Мелатонин (Melatonin)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'capsule', 'drops', 'spray'],
+    dosage: '3 мг',
+    dosage_options: ['1 мг', '3 мг', '5 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'anytime',
+    suggested_color: '#9D84B7',
+    quantity_in_pack: 30,
+    indications: 'Нормализация засыпания и ритма сна',
+    simple_guide: {
+      purpose: 'Помогает мягко заснуть и адаптировать биоритмы сна.',
+      with_food: 'Принимайте за 30–40 минут до сна, приглушите яркий свет и экраны.',
+      avoid: 'Не садитесь за руль после приёма и не сочетайте с алкоголем.',
+      see_doctor: 'Если нарушения сна сохраняются более 3 недель.',
+    },
+  },
+  {
+    match: /глицин|glycine/i,
+    name: 'Глицин',
+    inn: 'Глицин (Glycine)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'tablet_oval'],
+    dosage: '100 мг',
+    dosage_options: ['100 мг', '300 мг (форте)'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'anytime',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 50,
+    indications: 'Снижение эмоционального напряжения, поддержка концентрации и сна',
+    simple_guide: {
+      purpose: 'Мягко успокаивает нервную систему и поддерживает умственную работоспособность.',
+      with_food: 'Рассасывайте под языком, независимо от еды.',
+      avoid: 'Осторожно при склонности к пониженному давлению.',
+      see_doctor: 'При выраженной тревожности или стойких проблемах со сном.',
+    },
+  },
+  {
+    match: /таурин|дибикор|тауфон|taurine/i,
+    name: 'Таурин',
+    inn: 'Таурин (Taurine)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'tablet_round', 'drops'],
+    dosage: '500 мг',
+    dosage_options: ['250 мг', '500 мг', '1000 мг'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#7EB6E8',
+    quantity_in_pack: 60,
+    indications: 'Обмен веществ, поддержка сердца, зрения и выносливости',
+    simple_guide: {
+      purpose: 'Аминокислота для поддержки сосудов, печени и обмена глюкозы.',
+      with_food: 'За 20 минут до еды, запивая водой.',
+      avoid: 'Не превышайте дозировку без рекомендации врача.',
+      see_doctor: 'При гипотонии или хронических заболеваниях ЖКТ.',
+    },
+  },
+  {
+    match: /карнитин|элькар|l[\s-]*carnitin/i,
+    name: 'L-карнитин',
+    inn: 'Левокарнитин (Levocarnitine)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'syrup', 'tablet_oval', 'ampoule'],
+    dosage: '500 мг',
+    dosage_options: ['500 мг', '1000 мг', '1500 мг'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#7AC9A7',
+    quantity_in_pack: 60,
+    indications: 'Энергетический обмен, выносливость, восстановление',
+    simple_guide: {
+      purpose: 'Поддерживает перенос жирных кислот и энергетический обмен при нагрузках.',
+      with_food: 'В первой половине дня за 20–30 минут до еды или тренировки.',
+      avoid: 'Не принимайте на ночь, чтобы не мешать засыпанию.',
+      see_doctor: 'При заболеваниях щитовидной железы проконсультируйтесь с врачом.',
+    },
+  },
+  {
+    match: /линекс|энтерол|максилак|баксет|аципол|бифиформ|пробиотик/i,
+    name: 'Линекс / Пробиотик',
+    inn: 'Лакто- и бифидобактерии (Probiotic)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'sachet', 'drops'],
+    dosage: '1 капс.',
+    dosage_options: ['1 капс.', '2 капс.'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'after_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 16,
+    indications: 'Восстановление микрофлоры кишечника, приём антибиотиков',
+    simple_guide: {
+      purpose: 'Поддерживает здоровую микрофлору кишечника и пищеварение.',
+      with_food: 'После еды, запивая водой комнатной температуры (не горячей!).',
+      avoid: 'При приёме антибиотиков выдерживайте паузу минимум 2–3 часа.',
+      see_doctor: 'Если диарея длится дольше 2–3 дней или есть температура.',
+    },
+  },
+  {
+    match: /креон|мезим|фестал|панкреатин|микразим|эрмиталь/i,
+    name: 'Креон / Панкреатин',
+    inn: 'Панкреатин (Pancreatin)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'tablet_round'],
+    dosage: '10000 ЕД',
+    dosage_options: ['10000 ЕД', '25000 ЕД'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#F0A85B',
+    quantity_in_pack: 20,
+    indications: 'Тяжесть после еды, ферментная поддержка пищеварения',
+    simple_guide: {
+      purpose: 'Помогает перевариванию белков, жиров и углеводов.',
+      with_food: 'Принимайте строго во время еды, запивая нещелочной водой.',
+      avoid: 'Не разжёвывайте капсулы/таблетки и не запивайте горячим чаем.',
+      see_doctor: 'При острой опоясывающей боли в животе срочно обратитесь к врачу.',
+    },
+  },
+  {
+    match: /лоперамид|имодиум|loperamide/i,
+    name: 'Лоперамид (Имодиум)',
+    inn: 'Лоперамид (Loperamide)',
+    category: 'medication',
+    form_type: 'capsule',
+    available_forms: ['capsule', 'tablet_round'],
+    dosage: '2 мг',
+    dosage_options: ['2 мг'],
+    unit: 'капс.',
+    default_dose_amount: 1,
+    meal_relation: 'anytime',
+    suggested_color: '#7AC9A7',
+    quantity_in_pack: 20,
+    indications: 'Симптоматическое облегчение острой диареи',
+    simple_guide: {
+      purpose: 'Замедляет перистальтику кишечника и уменьшает частоту стула.',
+      with_food: 'Запивайте водой и обязательно пейте солевой раствор (Регидрон) от обезвоживания.',
+      avoid: 'Не применяйте при высокой температуре или подозрении на кишечную инфекцию.',
+      see_doctor: 'Если улучшение не наступило в течение 48 часов.',
+    },
+  },
+  {
+    match: /амоксициллин|амоксиклав|аугментин|флемоксин|amoxicillin/i,
+    name: 'Амоксиклав / Амоксициллин',
+    inn: 'Амоксициллин (+ Клавулановая кислота)',
+    category: 'medication',
+    form_type: 'tablet_oval',
+    available_forms: ['tablet_oval', 'capsule', 'syrup', 'sachet'],
+    dosage: '875+125 мг',
+    dosage_options: ['500 мг', '875+125 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'with_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 14,
+    indications: 'Бактериальные инфекции (строго по назначению врача)',
+    simple_guide: {
+      purpose: 'Антибиотик пенициллинового ряда для лечения бактериальных инфекций.',
+      with_food: 'В начале еды для лучшей переносимости желудком, через равные интервалы.',
+      avoid: 'Не прерывайте курс досрочно; при аллергии на пенициллины — противопоказан.',
+      see_doctor: 'При сыпи, зуде или выраженной диарее немедленно свяжитесь с врачом.',
+    },
+  },
+  {
+    match: /азитромицин|сумамед|хемомицин|azithromycin/i,
+    name: 'Азитромицин (Сумамед)',
+    inn: 'Азитромицин (Azithromycin)',
+    category: 'medication',
+    form_type: 'tablet_oval',
+    available_forms: ['tablet_oval', 'capsule', 'syrup'],
+    dosage: '500 мг',
+    dosage_options: ['250 мг', '500 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#7EB6E8',
+    quantity_in_pack: 3,
+    indications: 'Бактериальные инфекции дыхательных путей (по назначению врача)',
+    simple_guide: {
+      purpose: 'Антибиотик-макролид короткого курса (обычно 1 раз в сутки).',
+      with_food: 'За 1 час до или через 2 часа после еды в одно и то же время.',
+      avoid: 'Не совмещайте с антацидами (Альмагель, Ренни) — держите паузу 2 часа.',
+      see_doctor: 'Если за 3 дня нет улучшения или появилась аритмия/сыпь.',
+    },
+  },
+  {
+    match: /эутирокс|л[\s-]*тироксин|l[\s-]*тироксин|левотироксин/i,
+    name: 'Эутирокс (L-тироксин)',
+    inn: 'Левотироксин натрия (Levothyroxine)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round'],
+    dosage: '50 мкг',
+    dosage_options: ['25 мкг', '50 мкг', '75 мкг', '100 мкг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 100,
+    indications: 'Заместительная терапия щитовидной железы (гипотиреоз)',
+    simple_guide: {
+      purpose: 'Восполняет уровень гормона щитовидной железы.',
+      with_food: 'Строго утром натощак за 30–40 минут до завтрака, запивая чистой водой.',
+      avoid: 'Не принимайте вместе с кофе, кальцием, железом и омепразолом (интервал 4 часа).',
+      see_doctor: 'Регулярно проверяйте ТТГ; при учащённом пульсе сообщите эндокринологу.',
+    },
+  },
+  {
+    match: /фуросемид|торасемид|диувер|индапамид|арифон/i,
+    name: 'Индапамид / Мочегонное',
+    inn: 'Диуретическое средство (Indapamide / Torasemide)',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'capsule'],
+    dosage: '1,5 мг',
+    dosage_options: ['1,5 мг', '2,5 мг', '5 мг', '40 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 30,
+    indications: 'Контроль давления и уменьшение отёков (по назначению врача)',
+    simple_guide: {
+      purpose: 'Выводит избыток жидкости и помогает контролировать артериальное давление.',
+      with_food: 'Принимайте утром, чтобы избежать ночных пробуждений.',
+      avoid: 'Следите за уровнем калия и не ограничивайте воду слишком резко.',
+      see_doctor: 'При мышечных судорогах, сильной слабости или головокружении.',
+    },
+  },
+  {
+    match: /валидол|нитроглицерин|нитроспрей/i,
+    name: 'Валидол / Сердечное средство',
+    inn: 'Ментола раствор / Нитроглицерин',
+    category: 'medication',
+    form_type: 'tablet_round',
+    available_forms: ['tablet_round', 'capsule', 'spray'],
+    dosage: '1 табл.',
+    dosage_options: ['1 табл.', '0,5 мг'],
+    unit: 'табл.',
+    default_dose_amount: 1,
+    meal_relation: 'anytime',
+    suggested_color: '#FFFFFF',
+    quantity_in_pack: 20,
+    indications: 'Дискомфорт в области сердца, волнение (по схеме врача)',
+    simple_guide: {
+      purpose: 'Рассасывается под языком для быстрого действия.',
+      with_food: 'Примите сидячее положение и положите таблетку под язык.',
+      avoid: 'Нитроглицерин несовместим с препаратами группы силденафила.',
+      see_doctor: 'Если давящая боль в груди не проходит за 5–10 минут — срочно звоните 112/103!',
+    },
+  },
+  {
+    match: /календул|зверобой|шалфей|чабрец|эхинаце|кора\s*дуба|толокнянк|бруснич/i,
+    name: 'Лекарственный травяной сбор',
+    inn: 'Фитосбор (натуральное растительное сырьё)',
+    category: 'natural_remedy',
+    form_type: 'infusion',
+    available_forms: ['infusion', 'herbs', 'sachet', 'drops'],
+    dosage: '1 чашка (200 мл)',
+    dosage_options: ['100 мл', '200 мл (1 чашка)'],
+    unit: 'стак.',
+    default_dose_amount: 1,
+    meal_relation: 'before_meal',
+    suggested_color: '#5A9E7D',
+    quantity_in_pack: 20,
+    indications: 'Народная фитоподдержка и полоскания/настои',
+    preparation_note: 'Заварить 1 ст. ложку или 1 фильтр-пакет в 200 мл кипятка, настоять 15 минут, процедить.',
+    simple_guide: {
+      purpose: 'Мягкая растительная поддержка по выбранному сбору.',
+      with_food: 'Пейте тёплым в соответствии с рекомендацией на упаковке.',
+      avoid: 'Зверобой снижает действие многих лекарств — держите паузу и проверьте совместимость.',
+      see_doctor: 'При аллергии на растения или обострении хронических болезней.',
+    },
+  },
 ];
 
 interface MeaningEntry {
@@ -1232,5 +1871,93 @@ export function lookupMedicationOffline(rawName: string): MedicationLookupResult
       see_doctor: 'При необычной реакции или ухудшении самочувствия обратитесь к врачу.',
     },
     source: 'local',
+  };
+}
+
+export interface ParsedScheduleVoiceInput {
+  name: string;
+  dosage?: string;
+  times: string[];
+  mealRelation?: MealRelation;
+}
+
+/**
+ * Parses spoken Russian schedule phrases such as:
+ * "Анальгин 500 мг два раза в день в 9 и 21 после еды"
+ * "Креатин 5 г утром в 8:30"
+ */
+export function parseScheduleVoiceInput(rawText: string): ParsedScheduleVoiceInput {
+  const text = rawText.trim();
+  const lower = text.toLowerCase();
+
+  // Extract meal relation
+  let mealRelation: MealRelation | undefined;
+  if (/до\s+еды|натощак|перед\s+едой/i.test(lower)) mealRelation = 'before_meal';
+  else if (/во\s+время\s+еды|с\s+едой/i.test(lower)) mealRelation = 'with_meal';
+  else if (/после\s+еды/i.test(lower)) mealRelation = 'after_meal';
+
+  // Extract explicit times like "9:30", "08:00", "в 9 и 21", "в 14 часов"
+  const timesSet = new Set<string>();
+  const colonMatches = lower.matchAll(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g);
+  for (const m of colonMatches) {
+    timesSet.add(`${m[1].padStart(2, '0')}:${m[2]}`);
+  }
+  const spokenHourMatches = lower.matchAll(/(?:^|[\s,])(?:в|и|на)\s+([01]?\d|2[0-3])(?:\s*(?:час|ч\b|утра|вечера|дня|ночи))?(?=$|[\s,.;])/g);
+  for (const m of spokenHourMatches) {
+    let h = Number(m[1]);
+    const suffix = m[0];
+    if (/вечера/i.test(suffix) && h >= 1 && h <= 11) h += 12;
+    if (/дня/i.test(suffix) && h >= 1 && h <= 6) h += 12;
+    if (h >= 0 && h <= 23) {
+      timesSet.add(`${String(h).padStart(2, '0')}:00`);
+    }
+  }
+
+  // Extract period keywords if no explicit clock times found
+  if (timesSet.size === 0) {
+    if (/утром|на\s+завтрак/i.test(lower)) timesSet.add('08:30');
+    if (/днём|днем|в\s+обед/i.test(lower)) timesSet.add('13:30');
+    if (/вечером|на\s+ужин/i.test(lower)) timesSet.add('19:30');
+    if (/на\s+ночь|перед\s+сном/i.test(lower)) timesSet.add('22:00');
+  }
+
+  // Frequency cues like "два раза", "три раза"
+  if (timesSet.size === 0) {
+    if (/(?:три|3)\s*раза/i.test(lower)) {
+      timesSet.add('08:30');
+      timesSet.add('14:00');
+      timesSet.add('20:30');
+    } else if (/(?:два|2)\s*раза/i.test(lower)) {
+      timesSet.add('09:00');
+      timesSet.add('21:00');
+    }
+  }
+
+  // Extract explicit dosage
+  const dosageMatch = text.match(/(\d+(?:[.,]\d+)?\s*(?:мг|мкг|г|мл|ме|ед|%|табл\.?|капс\.?|кап\.?))/i);
+  const dosage = dosageMatch ? dosageMatch[1].replace(/\s+/g, ' ').trim() : undefined;
+
+  // Clean drug name by stripping scheduling words, times, dosage, meal phrases
+  let cleanName = text
+    .replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, ' ')
+    .replace(/(?:до|после|во\s+время|перед)\s+(?:еды|едой|сном|завтраком|ужином)/gi, ' ')
+    .replace(/\bнатощак\b/gi, ' ')
+    .replace(/(?:один|два|три|четыре|\d+)\s*раз(?:а)?\s*(?:в\s*день|в\s*сутки)?/gi, ' ')
+    .replace(/(?:утром|днём|днем|вечером|на\s+ночь|на\s+завтрак|в\s+обед|на\s+ужин)/gi, ' ')
+    .replace(/(?:^|\s)(?:в|и|на)\s+(?:[01]?\d|2[0-3])(?:\s*(?:час\w*|ч\b|утра|вечера|дня|ночи))?(?=$|[\s,.;])/gi, ' ')
+    .replace(/\d+(?:[.,]\d+)?\s*(?:мг|мкг|г|мл|ме|ед|%|табл\w*|капс\w*|кап\w*)/gi, ' ')
+    .replace(/^(?:принять|выпить|добавь|добавить|назначить|пить)\s+/i, '')
+    .replace(/[.,;]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleanName) cleanName = text;
+  cleanName = cleanName.charAt(0).toUpperCase() + cleanName.slice(1);
+
+  return {
+    name: cleanName,
+    dosage,
+    times: Array.from(timesSet).sort(),
+    mealRelation,
   };
 }

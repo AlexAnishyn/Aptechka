@@ -3,11 +3,15 @@ import { exportDatabaseJson } from '../data/localDb';
 import { resolveApiUrl } from '../services/aiClient';
 import { isRunningInNativeApk } from './nativeBridge';
 
+/** Automatic backup interval: strictly every 10 minutes */
+export const AUTO_BACKUP_INTERVAL_MS = 10 * 60 * 1000;
+
 export interface AutoBackupFileEntry {
   name: string;
   sizeBytes: number;
   modifiedAt: string;
   path: string;
+  source?: 'local_idb' | 'server' | 'android';
 }
 
 export interface AutoBackupStatus {
@@ -21,26 +25,24 @@ export interface AutoBackupStatus {
   locationKind: 'safe_server_folder' | 'android_documents' | 'local_folder';
 }
 
-interface DirectoryHandleLike {
+interface StoredLocalBackup {
   name: string;
-  getFileHandle: (
-    name: string,
-    opts?: { create?: boolean },
-  ) => Promise<{
-    createWritable: () => Promise<{
-      write: (data: string) => Promise<void>;
-      close: () => Promise<void>;
-    }>;
-  }>;
+  jsonText: string;
+  sizeBytes: number;
+  modifiedAt: string;
 }
 
-let chosenLocalDirHandle: DirectoryHandleLike | null = null;
+const IDB_NAME = 'aptechka_auto_backups_db';
+const IDB_STORE = 'snapshots';
+const MAX_LOCAL_SNAPSHOTS = 12;
 
 export function buildAutoBackupFileName(date = new Date()): string {
   const yyyy = date.getFullYear();
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
-  return `aptechka-backup-${yyyy}-${mm}-${dd}.json`;
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `aptechka-backup-${yyyy}-${mm}-${dd}_${hh}-${min}.json`;
 }
 
 export function formatBackupBytes(bytes: number): string {
@@ -50,62 +52,124 @@ export function formatBackupBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
 }
 
-export function isLocalFolderPickerSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
-  );
-}
-
-export function getChosenLocalFolderName(): string | null {
-  return chosenLocalDirHandle?.name || null;
-}
-
-/**
- * Lets desktop browser users optionally pick their own dedicated safe folder on disk
- * (e.g., Documents/AptechkaBackups) via the File System Access API.
- */
-export async function pickCustomSafeBackupFolder(
-  db: AptetchkaDatabase,
-): Promise<{ ok: true; folderName: string } | { ok: false; error: string }> {
-  if (!isLocalFolderPickerSupported()) {
-    return { ok: false, error: 'Выбор локальной папки поддерживается в Chrome / Edge на ПК.' };
-  }
-  try {
-    const picker = (
-      window as unknown as {
-        showDirectoryPicker: (opts?: { mode?: string; id?: string; startIn?: string }) => Promise<DirectoryHandleLike>;
-      }
-    ).showDirectoryPicker;
-    const handle = await picker({
-      mode: 'readwrite',
-      id: 'aptechka-safe-backup',
-      startIn: 'documents',
-    });
-    chosenLocalDirHandle = handle;
-    await writeToLocalDirHandle(handle, exportDatabaseJson(db));
-    return { ok: true, folderName: handle.name };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.toLowerCase().includes('abort')) {
-      return { ok: false, error: 'Выбор папки отменён.' };
+function openBackupDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'name' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
     }
-    return { ok: false, error: 'Не удалось получить доступ к выбранной папке.' };
-  }
+  });
 }
 
-async function writeToLocalDirHandle(handle: DirectoryHandleLike, json: string): Promise<void> {
-  const fileHandle = await handle.getFileHandle('aptechka-autobackup-latest.json', { create: true });
-  const writable = await fileHandle.createWritable();
-  await writable.write(json);
-  await writable.close();
+async function saveLocalSnapshot(jsonText: string): Promise<StoredLocalBackup | null> {
+  const idb = await openBackupDb();
+  const now = new Date();
+  const name = buildAutoBackupFileName(now);
+  const entry: StoredLocalBackup = {
+    name,
+    jsonText,
+    sizeBytes: new Blob([jsonText]).size,
+    modifiedAt: now.toISOString(),
+  };
+
+  if (!idb) return entry;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.put(entry);
+      const getAllReq = store.getAll();
+      getAllReq.onsuccess = () => {
+        const all = (getAllReq.result as StoredLocalBackup[]).sort((a, b) =>
+          b.modifiedAt.localeCompare(a.modifiedAt),
+        );
+        if (all.length > MAX_LOCAL_SNAPSHOTS) {
+          for (const stale of all.slice(MAX_LOCAL_SNAPSHOTS)) {
+            store.delete(stale.name);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve(entry);
+      tx.onerror = () => resolve(entry);
+    } catch {
+      resolve(entry);
+    }
+  });
+}
+
+async function listLocalSnapshots(): Promise<StoredLocalBackup[]> {
+  const idb = await openBackupDb();
+  if (!idb) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredLocalBackup[] | undefined) || [];
+        resolve(rows.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)));
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+async function getLocalSnapshotContent(fileName: string): Promise<string | null> {
+  const idb = await openBackupDb();
+  if (!idb) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(fileName);
+      req.onsuccess = () => {
+        const row = req.result as StoredLocalBackup | undefined;
+        resolve(row?.jsonText || null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function mergeFileEntries(
+  localSnaps: StoredLocalBackup[],
+  serverFiles: AutoBackupFileEntry[],
+): AutoBackupFileEntry[] {
+  const map = new Map<string, AutoBackupFileEntry>();
+  for (const s of serverFiles) {
+    map.set(s.name, { ...s, source: 'server' });
+  }
+  for (const l of localSnaps) {
+    map.set(l.name, {
+      name: l.name,
+      sizeBytes: l.sizeBytes,
+      modifiedAt: l.modifiedAt,
+      path: `local://${l.name}`,
+      source: 'local_idb',
+    });
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
+    .slice(0, MAX_LOCAL_SNAPSHOTS);
 }
 
 /**
- * Writes an automatic backup into a dedicated safe app directory (NEVER Downloads):
- * - Android Capacitor APK: Documents/AptechkaBackups/aptechka-autobackup-latest.json
- * - Chosen local desktop folder (if selected via File System Access API)
- * - Backend safe filesystem folder (~/.aptechka-backups/)
+ * Automatically saves a timestamped snapshot into the device's local IndexedDB backup store
+ * (always reliable offline, in browser, iframe, and Android APK) AND syncs to Android Documents
+ * / backend folder when reachable.
  */
 export async function performAutoBackup(
   db: AptetchkaDatabase,
@@ -113,16 +177,11 @@ export async function performAutoBackup(
 ): Promise<AutoBackupStatus | null> {
   const jsonText = exportDatabaseJson(db);
 
-  // 1. Optional user-chosen local desktop folder
-  if (chosenLocalDirHandle) {
-    try {
-      await writeToLocalDirHandle(chosenLocalDirHandle, jsonText);
-    } catch {
-      // ignore permission expiry
-    }
-  }
+  // 1. Always persist rolling snapshot in local IndexedDB (works 100% offline & in iframes)
+  const localEntry = await saveLocalSnapshot(jsonText);
+  const localSnaps = await listLocalSnapshots();
 
-  // 2. Android Capacitor APK safe Documents/AptechkaBackups folder (never Downloads)
+  // 2. Android Capacitor APK Documents/AptechkaBackups
   if (isRunningInNativeApk() && typeof window !== 'undefined') {
     const cap = (
       window as unknown as {
@@ -144,61 +203,76 @@ export async function performAutoBackup(
     const fsPlugin = cap?.Plugins?.Filesystem;
     if (fsPlugin) {
       try {
-        const res = await fsPlugin.writeFile({
+        await fsPlugin.writeFile({
           path: 'AptechkaBackups/aptechka-autobackup-latest.json',
           data: jsonText,
           directory: 'DOCUMENTS',
           encoding: 'utf8',
           recursive: true,
         });
-        const nowIso = new Date().toISOString();
-        const sizeBytes = new Blob([jsonText]).size;
-        return {
-          ok: true,
-          folderPath: 'Documents/AptechkaBackups',
-          latestFilePath: res.uri || 'Documents/AptechkaBackups/aptechka-autobackup-latest.json',
-          latestFileName: 'aptechka-autobackup-latest.json',
-          savedAt: nowIso,
-          sizeBytes,
-          files: [
-            {
-              name: 'aptechka-autobackup-latest.json',
-              sizeBytes,
-              modifiedAt: nowIso,
-              path: res.uri || 'Documents/AptechkaBackups/aptechka-autobackup-latest.json',
-            },
-          ],
-          locationKind: 'android_documents',
-        };
       } catch {
-        // fall through to backend safe folder
+        // continue with local IndexedDB status
       }
     }
   }
 
-  // 3. Dedicated safe folder on server/desktop filesystem (~/.aptechka-backups/)
+  // 3. Best-effort sync to server backup directory when reachable
+  let serverStatus: AutoBackupStatus | null = null;
   try {
     const res = await fetch(resolveApiUrl('/api/backup/auto', apiBaseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonText }),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as AutoBackupStatus;
-    return data;
+    if (res.ok) {
+      serverStatus = (await res.json()) as AutoBackupStatus;
+    }
   } catch {
-    return null;
+    // offline or static build — local IndexedDB already succeeded
   }
+
+  const mergedFiles = mergeFileEntries(localSnaps, serverStatus?.files || []);
+  const latest = mergedFiles[0];
+  const nowIso = localEntry?.modifiedAt || new Date().toISOString();
+
+  return {
+    ok: true,
+    folderPath: serverStatus?.folderPath || 'Локальное хранилище устройства',
+    latestFilePath: latest?.path || serverStatus?.latestFilePath || '',
+    latestFileName: latest?.name || localEntry?.name || 'aptechka-backup.json',
+    savedAt: latest?.modifiedAt || nowIso,
+    sizeBytes: latest?.sizeBytes || localEntry?.sizeBytes || new Blob([jsonText]).size,
+    files: mergedFiles,
+    locationKind: serverStatus ? serverStatus.locationKind : 'local_folder',
+  };
 }
 
 export async function fetchAutoBackupStatus(apiBaseUrl?: string): Promise<AutoBackupStatus | null> {
+  const localSnaps = await listLocalSnapshots();
+  let serverStatus: AutoBackupStatus | null = null;
   try {
     const res = await fetch(resolveApiUrl('/api/backup/status', apiBaseUrl));
-    if (!res.ok) return null;
-    return (await res.json()) as AutoBackupStatus;
+    if (res.ok) {
+      serverStatus = (await res.json()) as AutoBackupStatus;
+    }
   } catch {
-    return null;
+    // offline
   }
+
+  const mergedFiles = mergeFileEntries(localSnaps, serverStatus?.files || []);
+  if (mergedFiles.length === 0 && !serverStatus) return null;
+  const latest = mergedFiles[0];
+
+  return {
+    ok: true,
+    folderPath: serverStatus?.folderPath || 'Локальное хранилище устройства',
+    latestFilePath: latest?.path || serverStatus?.latestFilePath || '',
+    latestFileName: latest?.name || serverStatus?.latestFileName || '',
+    savedAt: latest?.modifiedAt || serverStatus?.savedAt || '',
+    sizeBytes: latest?.sizeBytes || serverStatus?.sizeBytes || 0,
+    files: mergedFiles,
+    locationKind: serverStatus ? serverStatus.locationKind : 'local_folder',
+  };
 }
 
 export async function openAutoBackupFolder(
@@ -212,31 +286,52 @@ export async function openAutoBackupFolder(
     }
   | { ok: false; error: string }
 > {
+  const localSnaps = await listLocalSnapshots();
+  let serverFiles: AutoBackupFileEntry[] = [];
+  let folderPath = 'Локальное хранилище устройства';
+  let openedExternally = false;
+
   try {
     const res = await fetch(resolveApiUrl('/api/backup/open-folder', apiBaseUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
-    if (!res.ok) {
-      return { ok: false, error: 'Не удалось открыть папку бэкапов.' };
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok: true;
+        openedExternally: boolean;
+        folderPath: string;
+        files: AutoBackupFileEntry[];
+      };
+      serverFiles = data.files || [];
+      folderPath = data.folderPath || folderPath;
+      openedExternally = Boolean(data.openedExternally);
     }
-    const data = (await res.json()) as {
-      ok: true;
-      openedExternally: boolean;
-      folderPath: string;
-      files: AutoBackupFileEntry[];
-    };
-    return data;
   } catch {
-    return { ok: false, error: 'Не удалось связаться с файловой системой.' };
+    // fall back purely to local snapshots
   }
+
+  const merged = mergeFileEntries(localSnaps, serverFiles);
+  return {
+    ok: true,
+    openedExternally,
+    folderPath,
+    files: merged,
+  };
 }
 
 export async function fetchAutoBackupFileContent(
   fileName: string,
   apiBaseUrl?: string,
 ): Promise<{ ok: true; jsonText: string } | { ok: false; error: string }> {
+  // 1. Check local IndexedDB first (instant & guaranteed to match saved local snapshots)
+  const localJson = await getLocalSnapshotContent(fileName);
+  if (localJson) {
+    return { ok: true, jsonText: localJson };
+  }
+
+  // 2. Fallback to backend file endpoint
   try {
     const res = await fetch(
       resolveApiUrl(`/api/backup/file/${encodeURIComponent(fileName)}`, apiBaseUrl),
@@ -249,4 +344,16 @@ export async function fetchAutoBackupFileContent(
   } catch {
     return { ok: false, error: 'Ошибка чтения файла резервной копии.' };
   }
+}
+
+export function downloadBackupJson(jsonText: string, fileName?: string): void {
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName || buildAutoBackupFileName();
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

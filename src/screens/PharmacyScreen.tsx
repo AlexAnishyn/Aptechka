@@ -14,6 +14,7 @@ import {
   Search,
   Share2,
   ShoppingBag,
+  Stethoscope,
   Trash2,
   X,
 } from 'lucide-react';
@@ -45,11 +46,17 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   const [filter, setFilter] = useState<PharmacyFilter>('all');
   const [guideMed, setGuideMed] = useState<Medication | null>(null);
   const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [copiedList, setCopiedList] = useState(false);
 
   const pharmacyMeds = useMemo(
     () => db.medications.filter((m) => m.in_pharmacy !== false),
     [db.medications],
+  );
+
+  const prescribedMedIds = useMemo(
+    () => new Set(db.courses.filter((c) => Boolean(c.prescription_id)).map((c) => c.medication_id)),
+    [db.courses],
   );
 
   const todayStr = useMemo(() => toIsoDate(new Date()), []);
@@ -145,6 +152,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   const handleVoiceSearch = () => {
     if (listening) return;
     setListening(true);
+    setVoiceError(null);
     const stop = startRussianVoiceInput(
       (text) => setQuery(text),
       () => setListening(false),
@@ -152,6 +160,7 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
         extraVocab,
         apiBaseUrl: db.settings.api_base_url,
         demoMode: db.settings.demo_mode,
+        onError: (msg) => setVoiceError(msg),
       },
     );
     if (!stop) setListening(false);
@@ -229,6 +238,12 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
             </button>
           )}
         </div>
+
+        {voiceError && (
+          <p role="alert" className="text-xs font-semibold text-[var(--danger-text)]">
+            {voiceError}
+          </p>
+        )}
 
         {/* Interactive Filter Segmented Bar */}
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Фильтр аптечки">
@@ -403,6 +418,12 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                         )}
                         <span className="truncate">{med.inn}</span>
                       </p>
+                      {prescribedMedIds.has(med.id) && (
+                        <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11px] font-bold text-[var(--accent-text)]">
+                          <Stethoscope className="w-3 h-3 shrink-0" />
+                          <span>По рецепту врача</span>
+                        </span>
+                      )}
                       <p className="text-sm text-[var(--text-primary)] mt-1.5 line-clamp-2">{med.indications}</p>
                       {med.preparation_note && (
                         <p className="text-xs text-[var(--text-secondary)] mt-1 line-clamp-2">

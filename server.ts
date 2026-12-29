@@ -477,6 +477,9 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 });
 
+const ttsMemoryCache = new Map<string, { audioBase64: string; mimeType: string }>();
+const TTS_CACHE_MAX = 120;
+
 app.post('/api/ai/tts', async (req, res) => {
   if (!audioAi) {
     res.status(503).json({ error: 'Голосовой сервис временно недоступен.', code: 'AI_UNAVAILABLE' });
@@ -490,6 +493,13 @@ app.post('/api/ai/tts', async (req, res) => {
 
     if (!text) {
       res.status(400).json({ error: 'Пустой текст для озвучки.' });
+      return;
+    }
+
+    const cacheKey = `${presetKey}|${Math.round(speechRate * 10)}|${text}`;
+    const cached = ttsMemoryCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
       return;
     }
 
@@ -545,10 +555,16 @@ app.post('/api/ai/tts', async (req, res) => {
       return;
     }
 
-    res.json({
+    const payload = {
       audioBase64: audio.data,
       mimeType: audio.mime_type || 'audio/wav',
-    });
+    };
+    if (ttsMemoryCache.size >= TTS_CACHE_MAX) {
+      const oldestKey = ttsMemoryCache.keys().next().value;
+      if (oldestKey) ttsMemoryCache.delete(oldestKey);
+    }
+    ttsMemoryCache.set(cacheKey, payload);
+    res.json(payload);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Ошибка синтеза речи';
     res.status(502).json({ error: message });
@@ -775,46 +791,180 @@ const MEDICATION_LOOKUP_SCHEMA = {
   ],
 };
 
-app.post('/api/ai/lookup-medication', async (req, res) => {
-  const ai = getAiClient();
-  if (!ai) {
-    res.status(503).json({
-      error: 'Используется встроенный справочник.',
-      code: 'AI_UNAVAILABLE',
+const medLookupMemoryCache = new Map<string, Record<string, unknown>>();
+
+async function fetchWikipediaMedicationFallback(query: string): Promise<Record<string, unknown> | null> {
+  try {
+    const searchUrl = `https://ru.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      query,
+    )}&srlimit=3&format=json&utf8=1`;
+    const searchRes = await fetch(searchUrl, {
+      headers: { 'User-Agent': 'AptechkaHealthApp/1.0' },
+      signal: AbortSignal.timeout(4500),
     });
+    if (!searchRes.ok) return null;
+    const searchData = (await searchRes.json()) as {
+      query?: { search?: Array<{ title?: string; snippet?: string }> };
+    };
+    const topTitle = searchData.query?.search?.[0]?.title;
+    if (!topTitle) return null;
+
+    const summaryUrl = `https://ru.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle)}`;
+    const sumRes = await fetch(summaryUrl, {
+      headers: { 'User-Agent': 'AptechkaHealthApp/1.0' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!sumRes.ok) return null;
+    const sumData = (await sumRes.json()) as { title?: string; extract?: string; description?: string };
+    const extract = (sumData.extract || '').trim();
+    if (!extract) return null;
+
+    const firstSentence = extract.split(/(?<=[.!?])\s+/)[0]?.slice(0, 220) || extract.slice(0, 220);
+    const lower = `${query} ${extract}`.toLowerCase();
+    const isNatural = /трав|растен|чай|настой|отвар|фито|мёд|мед|масло|семена|экстракт/.test(lower);
+    const isPowder = /порош|креатин|протеин|саше|коллаген/.test(lower);
+    const isCapsule = /капсул|омега|рыбий жир/.test(lower);
+    const isDrops = /капл|настойк/.test(lower);
+    const isSyrup = /сироп|раствор/.test(lower);
+    const isOintment = /мазь|крем|гель/.test(lower);
+    const isSpray = /спрей|аэрозол/.test(lower);
+
+    const formType = isNatural
+      ? 'infusion'
+      : isPowder
+        ? 'sachet'
+        : isCapsule
+          ? 'capsule'
+          : isDrops
+            ? 'drops'
+            : isSyrup
+              ? 'syrup'
+              : isOintment
+                ? 'ointment'
+                : isSpray
+                  ? 'spray'
+                  : 'tablet_round';
+
+    const unit =
+      formType === 'sachet'
+        ? 'порц.'
+        : formType === 'capsule'
+          ? 'капс.'
+          : formType === 'drops'
+            ? 'кап.'
+            : formType === 'syrup'
+              ? 'мл'
+              : formType === 'ointment'
+                ? 'нанес.'
+                : formType === 'spray'
+                  ? 'доз'
+                  : formType === 'infusion'
+                    ? 'стак.'
+                    : 'табл.';
+
+    const dosage =
+      formType === 'sachet'
+        ? '5 г'
+        : formType === 'drops'
+          ? '15 капель'
+          : formType === 'syrup'
+            ? '5 мл'
+            : formType === 'ointment'
+              ? 'тонкий слой'
+              : formType === 'infusion'
+                ? '1 чашка'
+                : '500 мг';
+
+    return {
+      name: sumData.title || query,
+      inn: sumData.description || sumData.title || query,
+      category: isNatural ? 'natural_remedy' : 'medication',
+      form_type: formType,
+      available_forms:
+        formType === 'sachet'
+          ? ['sachet', 'capsule', 'tablet_round']
+          : formType === 'capsule'
+            ? ['capsule', 'tablet_round', 'tablet_oval']
+            : formType === 'infusion'
+              ? ['infusion', 'herbs', 'sachet']
+              : [formType, 'tablet_oval', 'capsule'],
+      dosage,
+      dosage_options: [dosage],
+      unit,
+      default_dose_amount: formType === 'drops' ? 15 : formType === 'syrup' ? 5 : 1,
+      meal_relation: 'after_meal',
+      suggested_color: isNatural ? '#5A9E7D' : '#FFFFFF',
+      quantity_in_pack: formType === 'sachet' ? 30 : 20,
+      indications: firstSentence,
+      preparation_note: isNatural ? 'Заваривать или принимать по инструкции, запивая тёплой водой.' : '',
+      matched_by_meaning: false,
+      simple_guide: {
+        purpose: firstSentence,
+        with_food: 'Принимайте согласно инструкции, запивая достаточным количеством чистой воды.',
+        avoid: 'Не превышайте рекомендованную суточную дозу и учитывайте совместимость с другими средствами.',
+        see_doctor: 'При необычной реакции или сомнениях по дозировке проконсультируйтесь с врачом.',
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/ai/lookup-medication', async (req, res) => {
+  const query = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 140) : '';
+  if (!query || query.length < 2) {
+    res.status(400).json({ error: 'Введите название препарата (минимум 2 символа).' });
     return;
   }
 
-  try {
-    const query = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 140) : '';
-    if (!query || query.length < 2) {
-      res.status(400).json({ error: 'Введите название препарата (минимум 2 символа).' });
-      return;
-    }
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Пользователь ввёл запрос для добавления в домашнюю аптечку: «${query}». Это может быть: (а) торговое или МНН название лекарства (возможно с опечаткой), (б) народное/травяное средство или напиток (например: чай с мёдом, ромашка, семена льна, шиповник, чеснок), либо (в) описание по смыслу/симптому (например: «от головы», «от кашля», «от изжоги», «успокоительное на ночь», «от насморка»).
-1. Если введено описание по смыслу — подбери наиболее стандартное, безопасное и популярное средство, запиши его понятное название в поле name и поставь matched_by_meaning = true. Если введено название лекарства или народного средства — нормализуй написание (исправь опечатки) в name и поставь matched_by_meaning = false.
-2. Определи категорию (medication или natural_remedy), основную форму выпуска (form_type) и ОБЯЗАТЕЛЬНО перечисли все реальные доступные формы выпуска этого средства в available_forms (2–5 вариантов, например для Нурофена: tablet_oval, capsule, syrup, ointment; для Парацетамола: tablet_round, effervescent, syrup, sachet; для Ромашки: infusion, herbs, sachet).
-3. Укажи действующее вещество (МНН), типовую дозировку, 2–4 популярные дозировки (dosage_options), единицу измерения, обычное количество на 1 приём, отношение к еде, preparation_note (для народных средств) и клинически точную, понятную памятку (simple_guide). Ответь строго в JSON по схеме на русском языке, без эмодзи.`,
-      system_instruction:
-        `${CLINICAL_EXPERT_BASE} Ты интеллектуальный клинико-фармакологический справочник Aptechka. Ты отлично понимаешь как аптечные препараты, так и народные средства, исправляешь опечатки, понимаешь запросы по смыслу/симптомам и всегда указываешь все реальные доступные формы выпуска (available_forms) и дозировки.`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: MEDICATION_LOOKUP_SCHEMA,
-      },
-      generation_config: { thinking_level: 'minimal' },
-      store: false,
-    });
-
-    const raw = interaction.output_text?.trim() || '{}';
-    res.json(JSON.parse(raw));
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Ошибка определения препарата';
-    res.status(502).json({ error: message });
+  const cacheKey = query.toLowerCase();
+  const cached = medLookupMemoryCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
   }
+
+  const ai = getAiClient();
+  if (ai) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Пользователь ввёл запрос для добавления в домашнюю аптечку: «${query}». Это может быть: (а) торговое или МНН название лекарства (возможно с опечаткой), (б) спортивная добавка или БАД (креатин, омега-3, коллаген, витамины), (в) народное/травяное средство или напиток (например: чай с мёдом, ромашка, семена льна, шиповник, чеснок), либо (г) описание по смыслу/симптому (например: «от головы», «от кашля», «от изжоги», «успокоительное на ночь», «от насморка»).
+1. Если введено описание по смыслу — подбери наиболее стандартное, безопасное и популярное средство, запиши его понятное название в поле name и поставь matched_by_meaning = true. Если введено название лекарства, добавки или народного средства — нормализуй написание (исправь опечатки) в name и поставь matched_by_meaning = false.
+2. Определи категорию (medication или natural_remedy), основную форму выпуска (form_type) и ОБЯЗАТЕЛЬНО перечисли все реальные доступные формы выпуска этого средства в available_forms (2–5 вариантов).
+3. Укажи действующее вещество (МНН), типовую дозировку, 2–4 популярные дозировки (dosage_options), единицу измерения, обычное количество на 1 приём, отношение к еде, preparation_note (для народных средств) и клинически точную, понятную памятку (simple_guide). Ответь строго в JSON по схеме на русском языке, без эмодзи.`,
+        system_instruction:
+          `${CLINICAL_EXPERT_BASE} Ты интеллектуальный клинико-фармакологический справочник Aptechka. Ты отлично понимаешь аптечные препараты, БАДы, спортивные добавки и народные средства, исправляешь опечатки, понимаешь запросы по смыслу/симптомам и всегда указываешь все реальные доступные формы выпуска (available_forms) и дозировки.`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: MEDICATION_LOOKUP_SCHEMA,
+        },
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+
+      const raw = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      medLookupMemoryCache.set(cacheKey, parsed);
+      res.json(parsed);
+      return;
+    } catch {
+      // Fall back to open Russian Wikipedia API when Gemini quota is reached
+    }
+  }
+
+  const wikiFallback = await fetchWikipediaMedicationFallback(query);
+  if (wikiFallback) {
+    medLookupMemoryCache.set(cacheKey, wikiFallback);
+    res.json(wikiFallback);
+    return;
+  }
+
+  res.status(503).json({
+    error: 'Используется встроенный справочник.',
+    code: 'AI_UNAVAILABLE',
+  });
 });
 
 const HEALTH_PROFILE_INFERENCE_SCHEMA = {

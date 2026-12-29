@@ -2,13 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   FolderOpen,
   HeartHandshake,
   Loader2,
   MessageCircle,
   Palette,
-  RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
@@ -45,14 +45,11 @@ import {
 import type { EmergencyCountryInfo } from '../utils/emergencyGeo';
 import { buildMessengerLinks, getPreferredMessengerUrl } from '../utils/messengerLinks';
 import {
+  downloadBackupJson,
   fetchAutoBackupFileContent,
   fetchAutoBackupStatus,
   formatBackupBytes,
-  getChosenLocalFolderName,
-  isLocalFolderPickerSupported,
   openAutoBackupFolder,
-  performAutoBackup,
-  pickCustomSafeBackupFolder,
   type AutoBackupFileEntry,
   type AutoBackupStatus,
 } from '../utils/autoBackup';
@@ -151,7 +148,6 @@ const SPEECH_SPEED_OPTIONS: Array<{ value: number; label: string }> = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   db,
   activeMember,
-  detectedEmergency,
   autoBackupStatus,
   onAutoBackupUpdated,
   onUpdateSettings,
@@ -175,14 +171,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     phase: 'loading' | 'playing';
   } | null>(null);
 
-  // Safe-folder automatic backup state
+  // Automatic 10-minute backup state
   const [backupInfo, setBackupInfo] = useState<AutoBackupStatus | null>(autoBackupStatus || null);
   const [backupFolderOpen, setBackupFolderOpen] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoringFileName, setRestoringFileName] = useState<string | null>(null);
-  const [chosenLocalFolder, setChosenLocalFolder] = useState<string | null>(() =>
-    getChosenLocalFolderName(),
-  );
+  const [downloadingFileName, setDownloadingFileName] = useState<string | null>(null);
 
   // Relative granular access sharing state
   const [shares, setShares] = useState<RelativeShareGrant[]>(() => db.relative_shares || []);
@@ -347,23 +341,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   };
 
-  const handleSaveBackupNow = async () => {
-    setBackupBusy(true);
-    setImportStatus(null);
-    const saved = await performAutoBackup({ ...db, settings }, settings.api_base_url);
-    setBackupBusy(false);
-    if (saved) {
-      setBackupInfo(saved);
-      onAutoBackupUpdated?.(saved);
-      setImportStatus({
-        ok: true,
-        text: `Копия сохранена (${formatBackupBytes(saved.sizeBytes)}).`,
-      });
-    } else {
-      setImportStatus({ ok: false, text: 'Не удалось сохранить копию.' });
-    }
-  };
-
   const handleOpenBackupFolder = async () => {
     setBackupBusy(true);
     const res = await openAutoBackupFolder(settings.api_base_url);
@@ -374,28 +351,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ok: true,
         folderPath: res.folderPath,
         latestFilePath: prev?.latestFilePath || `${res.folderPath}/aptechka-autobackup-latest.json`,
-        latestFileName: prev?.latestFileName || 'aptechka-autobackup-latest.json',
+        latestFileName: res.files[0]?.name || prev?.latestFileName || 'aptechka-autobackup-latest.json',
         savedAt: res.files[0]?.modifiedAt || prev?.savedAt || new Date().toISOString(),
         sizeBytes: res.files[0]?.sizeBytes || prev?.sizeBytes || 0,
         files: res.files,
-        locationKind: prev?.locationKind || 'safe_server_folder',
+        locationKind: prev?.locationKind || 'local_folder',
       }));
       setImportStatus(null);
-    } else {
-      setImportStatus({ ok: false, text: res.error });
-    }
-  };
-
-  const handlePickLocalFolder = async () => {
-    setBackupBusy(true);
-    const res = await pickCustomSafeBackupFolder({ ...db, settings });
-    setBackupBusy(false);
-    if (res.ok) {
-      setChosenLocalFolder(res.folderName);
-      setImportStatus({
-        ok: true,
-        text: `Выбрана папка «${res.folderName}».`,
-      });
     } else {
       setImportStatus({ ok: false, text: res.error });
     }
@@ -415,11 +377,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSettings(parsed.data.settings);
       setImportStatus({
         ok: true,
-        text: `Данные восстановлены из файла ${entry.name}!`,
+        text: `Данные восстановлены из копии ${entry.name}!`,
       });
     } else {
       setImportStatus({ ok: false, text: parsed.error });
     }
+  };
+
+  const handleDownloadBackupFile = async (entry: AutoBackupFileEntry) => {
+    setDownloadingFileName(entry.name);
+    const res = await fetchAutoBackupFileContent(entry.name, settings.api_base_url);
+    setDownloadingFileName(null);
+    if (!res.ok) {
+      setImportStatus({ ok: false, text: res.error });
+      return;
+    }
+    downloadBackupJson(res.jsonText, entry.name);
+    setImportStatus({ ok: true, text: `Файл ${entry.name} скачан.` });
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -460,12 +434,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5 overflow-x-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-title"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-5 sm:p-6 shadow-xl space-y-6">
+      <div className="w-full max-w-2xl min-w-0 max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-[20px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-4 sm:p-6 shadow-xl space-y-6">
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-soft)]">
           <div>
             <h2 id="settings-title" className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
@@ -507,7 +481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {STYLE_OPTIONS.map((st) => {
               const active = settings.theme_style === st.id;
               return (
@@ -516,43 +490,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   onClick={() => applySettingLive({ theme_style: st.id })}
                   aria-pressed={active}
-                  className={`p-3.5 text-left transition-colors space-y-2 border-2 ${
+                  title={st.desc}
+                  className={`p-2.5 text-left transition-colors space-y-2 border-2 min-w-0 ${
                     active
                       ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
                       : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                   style={{ borderRadius: st.previewRadius }}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span
-                        className="block font-bold text-base text-[var(--text-primary)] leading-tight"
-                        style={{ fontFamily: st.fontSample }}
-                      >
-                        {st.name}
-                      </span>
-                      <span className="block text-[11px] font-semibold text-[var(--accent-text)] mt-0.5">
-                        {st.tagline}
-                      </span>
-                    </div>
-                    {active && <Check className="w-5 h-5 text-[var(--accent-text)] shrink-0" />}
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <span
+                      className="block font-bold text-xs sm:text-sm text-[var(--text-primary)] leading-tight truncate"
+                      style={{ fontFamily: st.fontSample }}
+                    >
+                      {st.name}
+                    </span>
+                    {active && <Check className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
                   </div>
 
-                  <div className="flex items-center gap-1.5 pt-0.5">
+                  <div className="flex items-center gap-1">
                     {st.swatches.map((hex, i) => (
                       <span
                         key={i}
-                        className="h-5 flex-1"
+                        className="h-3.5 flex-1"
                         style={{
                           backgroundColor: hex,
-                          borderRadius: st.previewRadius === '22px' ? '999px' : st.previewRadius === '4px' ? '2px' : '6px',
+                          borderRadius: st.previewRadius === '22px' ? '999px' : st.previewRadius === '4px' ? '2px' : '5px',
                           border: st.previewBorder,
                         }}
                       />
                     ))}
                   </div>
-
-                  <p className="text-xs text-[var(--text-secondary)] leading-snug">{st.desc}</p>
                 </button>
               );
             })}
@@ -720,7 +688,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 3. Emergency Number & Trusted Contact (Symmetric 2x2 Grid + Automatic Messengers by Phone) */}
+        {/* 3. Trusted Contact & Messengers (Emergency number is edited inline on Today screen) */}
         <section className="space-y-3.5 pt-2 border-t border-[var(--border-soft)]">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <HeartHandshake className="w-5 h-5" />
@@ -728,13 +696,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Контакты для быстрого вызова и оповещений
             </h3>
           </div>
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Экстренный номер по региону:{' '}
-            {detectedEmergency?.countryName && detectedEmergency.countryName !== 'Международный'
-              ? `${detectedEmergency.countryName} — ${detectedEmergency.emergencyNumber}`
-              : '112'}
-            .
-          </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="flex flex-col">
@@ -775,26 +736,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </div>
 
-            <div className="flex flex-col">
-              <label htmlFor="emergency-phone" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                Экстренный номер
-              </label>
-              <input
-                id="emergency-phone"
-                type="tel"
-                value={settings.care.emergency_phone || ''}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    care: { ...settings.care, emergency_phone: e.target.value },
-                  })
-                }
-                placeholder={`Авто (${detectedEmergency?.emergencyNumber || '112'})`}
-                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num font-bold text-sm text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="flex flex-col">
+            <div className="flex flex-col sm:col-span-2">
               <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                 Основной мессенджер по номеру
               </span>
@@ -1135,7 +1077,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </section>
 
-        {/* 5. Backup & Restore */}
+        {/* 5. Automatic 10-minute Backup & Restore */}
         <section className="space-y-3.5 pt-2 border-t border-[var(--border-soft)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[var(--accent-text)]">
@@ -1144,24 +1086,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Резервное копирование
               </h3>
             </div>
-            {backupInfo?.savedAt && (
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
-                Последняя копия:{' '}
-                {new Date(backupInfo.savedAt).toLocaleString('ru-RU', {
-                  day: '2-digit',
-                  month: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </span>
-            )}
+            <span className="text-xs font-medium text-[var(--text-secondary)]">
+              Автокопия каждые 10 мин
+              {backupInfo?.savedAt
+                ? ` · ${new Date(backupInfo.savedAt).toLocaleString('ru-RU', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : ''}
+            </span>
           </div>
-
-          {chosenLocalFolder && (
-            <p className="text-xs font-medium text-[var(--accent-text)]">
-              Выбранная папка: {chosenLocalFolder}
-            </p>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
@@ -1177,28 +1113,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
               <span>Сохранённые копии</span>
             </button>
-
-            <button
-              type="button"
-              disabled={backupBusy}
-              onClick={handleSaveBackupNow}
-              className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
-            >
-              <RefreshCw className="w-4 h-4 text-[var(--accent-text)]" />
-              <span>Сохранить копию</span>
-            </button>
-
-            {isLocalFolderPickerSupported() && (
-              <button
-                type="button"
-                disabled={backupBusy}
-                onClick={handlePickLocalFolder}
-                className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                <FolderOpen className="w-4 h-4 text-[var(--accent-text)]" />
-                <span>Выбрать папку</span>
-              </button>
-            )}
 
             <label className="min-h-[46px] px-4 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
               <Upload className="w-4 h-4 text-[var(--accent-text)]" />
@@ -1232,7 +1146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       key={entry.name}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-xs font-mono-num font-bold text-[var(--text-primary)] truncate">
                           {entry.name}
                         </p>
@@ -1240,25 +1154,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {new Date(entry.modifiedAt).toLocaleString('ru-RU')} · {formatBackupBytes(entry.sizeBytes)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={restoringFileName === entry.name}
-                        onClick={() => handleRestoreFromBackupFile(entry)}
-                        className="min-h-[34px] px-3 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 shrink-0"
-                      >
-                        {restoringFileName === entry.name ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        )}
-                        <span>Восстановить</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={restoringFileName === entry.name}
+                          onClick={() => handleRestoreFromBackupFile(entry)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1"
+                        >
+                          {restoringFileName === entry.name ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          )}
+                          <span>Восстановить</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingFileName === entry.name}
+                          onClick={() => handleDownloadBackupFile(entry)}
+                          aria-label={`Скачать ${entry.name}`}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
+                        >
+                          {downloadingFileName === entry.name ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                          )}
+                          <span>Скачать</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               ) : (
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Копий пока нет — нажмите «Сохранить копию».
+                  Автоматическая копия создаётся каждые 10 минут.
                 </p>
               )}
             </div>

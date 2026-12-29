@@ -11,6 +11,7 @@ import {
   Mic,
   MicOff,
   Moon,
+  Pencil,
   PhoneCall,
   Pill,
   Plus,
@@ -21,6 +22,7 @@ import {
   Sunset,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   AptetchkaDatabase,
@@ -62,6 +64,7 @@ interface TodayScreenProps {
   onSnoozeDose: (dose: ScheduledDoseItem) => void;
   onRecordPrnIntake: (medicationId: string) => void;
   onAddDiaryEntry: (entry: Omit<HealthDiaryEntry, 'id'>) => void;
+  onUpdateEmergencyPhone: (phone: string) => void;
   onOpenAlarmSettings: () => void;
   onOpenQuickAdd: () => void;
 }
@@ -130,11 +133,15 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   onSnoozeDose,
   onRecordPrnIntake,
   onAddDiaryEntry,
+  onUpdateEmergencyPhone,
   onOpenAlarmSettings,
   onOpenQuickAdd,
 }) => {
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
+  const stopVoiceRef = React.useRef<(() => void) | null>(null);
+  const [editingEmergency, setEditingEmergency] = useState(false);
+  const [emergencyDraft, setEmergencyDraft] = useState('');
   const [voiceFeedback, setVoiceFeedback] = useState<{
     text: string;
     tone: 'ok' | 'warn';
@@ -349,19 +356,31 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   };
 
   const handleStartVoiceCommand = () => {
-    if (voiceListening) return;
+    if (voiceListening) {
+      stopVoiceRef.current?.();
+      stopVoiceRef.current = null;
+      setVoiceListening(false);
+      return;
+    }
     setVoiceListening(true);
     setVoiceFeedback(null);
     const stop = startRussianVoiceInput(
       (transcript) => {
         executeVoiceCommand(transcript);
       },
-      () => setVoiceListening(false),
+      () => {
+        setVoiceListening(false);
+        stopVoiceRef.current = null;
+      },
       {
         extraVocab: db.medications.map((m) => m.name),
         apiBaseUrl: db.settings.api_base_url,
+        onError: (msg) => {
+          setVoiceFeedback({ text: msg, tone: 'warn' });
+        },
       },
     );
+    stopVoiceRef.current = stop;
     if (!stop) setVoiceListening(false);
   };
 
@@ -372,11 +391,11 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-5 min-w-0 max-w-full">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start min-w-0">
         {/* Left summary column */}
-        <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-20">
-          <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6 space-y-5">
+        <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-20 min-w-0">
+          <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-6 space-y-5 min-w-0">
             <div>
               <p className="text-sm font-medium text-[var(--text-secondary)]">{capitalizedDate}</p>
               <h1 className="font-display text-2xl sm:text-[26px] font-bold text-[var(--text-primary)] mt-1 leading-tight">
@@ -384,9 +403,9 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
               </h1>
             </div>
 
-            <div className="app-card-inner flex items-center gap-5 bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3.5">
-              <ProgressRing completed={takenCount} total={totalCount} size={senior ? 108 : 96} />
-              <div className="space-y-1 min-w-0">
+            <div className="app-card-inner flex items-center gap-4 sm:gap-5 bg-[var(--bg-surface-muted)] border-[var(--border-soft)] p-3.5 min-w-0">
+              <ProgressRing completed={takenCount} total={totalCount} size={senior ? 104 : 92} />
+              <div className="space-y-1 min-w-0 flex-1">
                 <p className="font-display font-bold text-lg text-[var(--text-primary)]">
                   {totalCount === 0
                     ? 'На сегодня приёмов нет'
@@ -394,7 +413,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                       ? 'Все приёмы выполнены'
                       : `Выпито ${takenCount} из ${totalCount}`}
                 </p>
-                <p className="senior-subtext text-sm text-[var(--text-secondary)]">
+                <p className="senior-subtext text-sm text-[var(--text-secondary)] break-words">
                   {nextPending && nextPending.status !== 'taken'
                     ? `Ближайший: ${nextPending.medication.name} в ${nextPending.time}`
                     : totalCount > 0
@@ -404,21 +423,71 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
               </div>
             </div>
 
-            <div className="pt-3 border-t border-[var(--border-soft)] space-y-2.5">
-              {/* 1. Quick one-tap call bar FIRST: strictly 1 IP-detected emergency button + 1 optional close contact */}
-              <div className="space-y-2" aria-label="Быстрый вызов помощи">
-                <a
-                  href={cleanTelHref(emergencyPhone)}
-                  aria-label={`Вызвать экстренную службу ${emergencyPhone}${emergencyCountryLabel}`}
-                  data-tone="rose"
-                  className="btn-glow app-btn w-full min-h-[44px] px-3.5 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-xs sm:text-sm font-bold text-[var(--danger-text)] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all"
-                >
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    {emergencyInfo.serviceLabel} {emergencyPhone}
-                    {emergencyCountryLabel}
-                  </span>
-                </a>
+            <div className="pt-3 border-t border-[var(--border-soft)] space-y-2.5 min-w-0">
+              {/* 1. Quick one-tap call bar FIRST: emergency call button + inline pencil edit button + optional close contact */}
+              <div className="space-y-2 min-w-0" aria-label="Быстрый вызов помощи">
+                <div className="flex items-stretch gap-2 min-w-0">
+                  <a
+                    href={cleanTelHref(emergencyPhone)}
+                    aria-label={`Вызвать экстренную службу ${emergencyPhone}${emergencyCountryLabel}`}
+                    data-tone="rose"
+                    className="btn-glow app-btn flex-1 min-w-0 min-h-[44px] px-3 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-xs sm:text-sm font-bold text-[var(--danger-text)] inline-flex items-center justify-center gap-2 transition-all"
+                  >
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {emergencyInfo.serviceLabel} {emergencyPhone}
+                      {emergencyCountryLabel}
+                    </span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!editingEmergency) {
+                        setEmergencyDraft(db.settings.care.emergency_phone || emergencyPhone);
+                      }
+                      setEditingEmergency((v) => !v);
+                    }}
+                    aria-label="Изменить экстренный номер"
+                    title="Изменить экстренный номер"
+                    className="app-btn w-11 min-h-[44px] shrink-0 bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white border border-[var(--danger-border)] text-[var(--danger-text)] flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    {editingEmergency ? <X className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {editingEmergency && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onUpdateEmergencyPhone(emergencyDraft.trim());
+                      setEditingEmergency(false);
+                    }}
+                    className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--danger-border)] p-3 space-y-2"
+                  >
+                    <label
+                      htmlFor="inline-emergency-phone"
+                      className="block text-xs font-bold text-[var(--text-primary)]"
+                    >
+                      Экстренный номер (пусто — автоопределение по стране)
+                    </label>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        id="inline-emergency-phone"
+                        type="tel"
+                        value={emergencyDraft}
+                        onChange={(e) => setEmergencyDraft(e.target.value)}
+                        placeholder="112 или 103"
+                        className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-sm text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[40px] px-3.5 rounded-xl bg-[var(--accent)] text-[var(--accent-btn-text)] text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        Сохранить
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {careContactPhone && (
                   <a

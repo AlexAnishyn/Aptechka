@@ -282,6 +282,7 @@ export interface HealthDiaryEntry {
   value_primary: number;
   value_secondary?: number;
   pulse?: number;
+  spo2?: number;
   note: string;
   recorded_at: string;
 }

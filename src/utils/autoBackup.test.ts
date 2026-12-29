@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAutoBackupFileName, formatBackupBytes } from './autoBackup';
 
-test('buildAutoBackupFileName creates dated JSON filename', () => {
+test('buildAutoBackupFileName creates dated and timestamped JSON filename', () => {
   const name = buildAutoBackupFileName(new Date('2026-12-27T10:00:00Z'));
-  assert.equal(name, 'aptechka-backup-2026-12-27.json');
+  assert.match(name, /^aptechka-backup-2026-12-27_\d{2}-\d{2}\.json$/);
 });
 
 test('formatBackupBytes formats bytes, kilobytes, and megabytes cleanly in Russian', () => {
