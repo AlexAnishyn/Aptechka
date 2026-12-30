@@ -77,12 +77,27 @@ test('parseTodayVoiceCommand handles logging blood pressure and SpO2', () => {
   }
 });
 
-test('parseTodayVoiceCommand handles schedule queries and unknown phrases', () => {
+test('parseTodayVoiceCommand handles schedule queries, stock, navigation, and universal assistant questions', () => {
   const query = parseTodayVoiceCommand('Что пить вечером?', todaySchedule);
   assert.deepEqual(query, { kind: 'query_schedule', period: 'evening' });
 
-  const unknown = parseTodayVoiceCommand('Привет, какая сегодня погода', todaySchedule);
-  assert.equal(unknown.kind, 'unknown');
+  const stockAll = parseTodayVoiceCommand('Сколько осталось лекарств?', todaySchedule);
+  assert.deepEqual(stockAll, { kind: 'query_stock', medicationQuery: undefined });
+
+  const stockSpecific = parseTodayVoiceCommand('Сколько осталось Амлодипина?', todaySchedule);
+  assert.equal(stockSpecific.kind, 'query_stock');
+  if (stockSpecific.kind === 'query_stock') {
+    assert.ok(stockSpecific.medicationQuery?.includes('амлодипин'));
+  }
+
+  const nav = parseTodayVoiceCommand('Открой аптечку', todaySchedule);
+  assert.equal(nav.kind, 'navigate');
+  if (nav.kind === 'navigate') {
+    assert.equal(nav.target, 'pharmacy');
+  }
+
+  const assistant = parseTodayVoiceCommand('Можно ли пить кофе с моими лекарствами?', todaySchedule);
+  assert.equal(assistant.kind, 'ask_assistant');
 });
 
 test('parseTodayVoiceCommand matches natural remedies like Семена льна and Чеснок', () => {

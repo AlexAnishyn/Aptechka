@@ -24,7 +24,13 @@ import {
 } from './data/localDb';
 import { DEFAULT_FAMILY_MEMBER } from './data/seedData';
 import { evaluateFullScheduleSafety } from './utils/safetyEngine';
-import { buildDailySchedule, checkDoubleIntakeRisk, toIsoDate } from './utils/scheduleEngine';
+import {
+  buildDailySchedule,
+  checkDoubleIntakeRisk,
+  computePrnStockDeduction,
+  computeSnoozedTime,
+  toIsoDate,
+} from './utils/scheduleEngine';
 import { filterNewDiagnosisCandidates } from './utils/diagnosisExtractor';
 import {
   registerNativeAlarmListener,
@@ -108,6 +114,7 @@ export default function App() {
   const [loadingImageMedIds, setLoadingImageMedIds] = useState<string[]>([]);
   const [autoBackupStatus, setAutoBackupStatus] = useState<AutoBackupStatus | null>(null);
   const [aiCareFocusSummary, setAiCareFocusSummary] = useState<string | undefined>(undefined);
+  const [extraDoseAlert, setExtraDoseAlert] = useState<{ id: string; text: string } | null>(null);
   const firedAlarmKeysRef = useRef<Set<string>>(new Set());
   const attemptedMedImageIdsRef = useRef<Set<string>>(new Set());
   const latestDbRef = useRef<AptetchkaDatabase | null>(db);
@@ -212,19 +219,22 @@ export default function App() {
     }
   }, [db?.medications, db?.settings.api_base_url]);
 
-  // Synchronize Dark/Light class + 6 world visual style tokens on <html>
+  // Synchronize Dark/Light class, Senior Mode root font scale, and 6 world visual style tokens on <html>
   useEffect(() => {
     const mode = db?.settings.theme_mode ?? 'light';
     const style = db?.settings.theme_style ?? 'mosaic';
     const root = document.documentElement;
     root.classList.toggle('dark', mode === 'dark');
     root.dataset.style = style;
+    if (db) {
+      root.classList.toggle('senior-mode', Boolean(db.settings.senior_mode));
+    }
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute('content', mode === 'dark' ? '#0E121B' : '#F4F6FA');
     }
-  }, [db?.settings.theme_mode, db?.settings.theme_style]);
+  }, [db?.settings.theme_mode, db?.settings.theme_style, db?.settings.senior_mode]);
 
   // Synchronize native Android LocalNotifications inside APK (always active for open & closed states)
   useEffect(() => {
@@ -508,9 +518,18 @@ export default function App() {
   }
 
   const recordTaken = (dose: ScheduledDoseItem, isExtraDose = false) => {
+    const nowIso = new Date().toISOString();
+    const timeStr = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+    if (isExtraDose) {
+      setExtraDoseAlert({
+        id: `extra-${Date.now()}`,
+        text: `${dose.medication.name} (${dose.course.dose_text}) в ${timeStr}. Запись добавлена в раздел «Здоровье» и списана из аптечки. Не принимайте ещё одну дозу до следующего планового времени и следите за самочувствием.`,
+      });
+    }
+
     setDb((prev) => {
       if (!prev) return prev;
-      const nowIso = new Date().toISOString();
       const existingIdx = prev.intake_logs.findIndex(
         (l) =>
           l.course_id === dose.course.id &&
@@ -551,11 +570,31 @@ export default function App() {
 
       const nextMeds = prev.medications.map((m) =>
         m.id === dose.medication.id && m.in_pharmacy !== false
-          ? { ...m, quantity_current: Math.max(0, m.quantity_current - dose.course.dose_amount) }
+          ? {
+              ...m,
+              quantity_current: Math.max(
+                0,
+                Number((m.quantity_current - computePrnStockDeduction(m, dose.course.dose_amount)).toFixed(2)),
+              ),
+            }
           : m,
       );
 
-      return { ...prev, intake_logs: nextLogs, medications: nextMeds };
+      const nextDiary = isExtraDose
+        ? [
+            {
+              id: `diary-extra-${Date.now()}`,
+              member_id: activeMember.id,
+              type: 'symptom' as const,
+              value_primary: 0,
+              note: `Дополнительный приём: ${dose.medication.name} (${dose.course.dose_text}) в ${timeStr}`,
+              recorded_at: nowIso,
+            },
+            ...prev.health_diary,
+          ]
+        : prev.health_diary;
+
+      return { ...prev, intake_logs: nextLogs, medications: nextMeds, health_diary: nextDiary };
     });
   };
 
@@ -645,7 +684,7 @@ export default function App() {
     });
   };
 
-  const handleRecordPrnIntake = (medicationId: string) => {
+  const handleRecordPrnIntake = (medicationId: string, amount = 1, doseUnit = 'доза') => {
     setDb((prev) => {
       if (!prev) return prev;
       const nowIso = new Date().toISOString();
@@ -657,13 +696,15 @@ export default function App() {
         scheduled_at: nowIso.slice(0, 16),
         taken_at: nowIso,
         status: 'taken' as const,
-        note: 'Внеплановый приём (контроль суточного лимита)',
+        note: `Внеплановый приём: ${amount} ${doseUnit}`,
       };
-      const nextMeds = prev.medications.map((m) =>
-        m.id === medicationId
-          ? { ...m, quantity_current: Math.max(0, m.quantity_current - 1) }
-          : m,
-      );
+      const nextMeds = prev.medications.map((m) => {
+        if (m.id !== medicationId) return m;
+        const deduct = computePrnStockDeduction(m, amount);
+        return deduct > 0
+          ? { ...m, quantity_current: Math.max(0, Number((m.quantity_current - deduct).toFixed(2))) }
+          : m;
+      });
       return {
         ...prev,
         intake_logs: [...prev.intake_logs, prnLog],
@@ -673,8 +714,7 @@ export default function App() {
   };
 
   const handleSnoozeDose = (dose: ScheduledDoseItem) => {
-    const target = new Date(Date.now() + 15 * 60_000);
-    const hhmm = target.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    const hhmm = computeSnoozedTime(dose.time, dose.log?.snoozed_until, new Date(), 15);
     setDb((prev) => {
       if (!prev) return prev;
       const existingIdx = prev.intake_logs.findIndex(
@@ -729,6 +769,16 @@ export default function App() {
               }
             : m,
         ),
+      };
+    });
+  };
+
+  const handleUpdateMedication = (medId: string, patch: Partial<Medication>) => {
+    setDb((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        medications: prev.medications.map((m) => (m.id === medId ? { ...m, ...patch } : m)),
       };
     });
   };
@@ -1269,6 +1319,8 @@ export default function App() {
             activeMember={activeMember}
             safetyAlerts={safetyAlerts}
             emergencyInfo={emergencyInfo}
+            extraDoseAlert={extraDoseAlert}
+            onDismissExtraDoseAlert={() => setExtraDoseAlert(null)}
             onTakeDose={handleTakeDoseClick}
             onTakePeriod={handleTakePeriod}
             onSnoozeDose={handleSnoozeDose}
@@ -1277,6 +1329,8 @@ export default function App() {
             onUpdateEmergencyPhone={handleUpdateEmergencyPhone}
             onOpenAlarmSettings={() => setShowAlarmSettings(true)}
             onOpenQuickAdd={() => setShowQuickAddSchedule(true)}
+            onNavigateTab={setActiveTab}
+            onOpenSettings={() => setShowSettings(true)}
           />
         )}
 
@@ -1286,6 +1340,7 @@ export default function App() {
             loadingImageMedIds={loadingImageMedIds}
             onOpenAddModal={() => setShowAddMed(true)}
             onAdjustQuantity={handleAdjustQuantity}
+            onUpdateMedication={handleUpdateMedication}
             onDeleteMedication={handleDeleteMedication}
             onRefreshMedicationImage={handleRefreshMedicationImage}
           />
@@ -1321,7 +1376,6 @@ export default function App() {
             activeMember={activeMember}
             safetyAlerts={safetyAlerts}
             onAppendMessages={handleAppendMessages}
-            onAddDiaryEntry={handleAddDiaryEntry}
           />
         )}
       </main>

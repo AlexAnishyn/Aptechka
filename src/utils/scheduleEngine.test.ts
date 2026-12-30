@@ -5,10 +5,13 @@ import {
   calculateAdherencePercent,
   calculateStockForecast,
   checkDoubleIntakeRisk,
+  computePrnStockDeduction,
+  computeSnoozedTime,
   crossCheckPrescriptionWithPharmacy,
   getCourseDayProgress,
   getExpiryInfo,
   getPeriodForTime,
+  getPrnDoseConfig,
 } from './scheduleEngine';
 import type { Course, IntakeLog, Medication } from '../types/models';
 
@@ -168,4 +171,39 @@ test('calculateStockForecast classifies empty, critical, soon, ok, and unused st
   const unused = calculateStockForecast({ id: 'm-other', quantity_current: 12, unit: 'табл.' }, [sampleCourse], '2026-12-24');
   assert.equal(unused.urgency, 'unused');
   assert.equal(unused.daysLeft, null);
+});
+
+test('computeSnoozedTime adds 15 min to future scheduled time and chains repeated snoozes', () => {
+  // Now is 04:30, dose is scheduled for 18:00 -> should snooze to 18:15 (NOT 04:45!)
+  const earlyMorning = new Date(2026, 11, 29, 4, 30, 0);
+  assert.equal(computeSnoozedTime('18:00', undefined, earlyMorning, 15), '18:15');
+  // Clicking snooze again -> 18:30
+  assert.equal(computeSnoozedTime('18:00', '18:15', earlyMorning, 15), '18:30');
+  // Past scheduled time (08:00 when now is 10:10) -> now + 15 min = 10:25
+  const midMorning = new Date(2026, 11, 29, 10, 10, 0);
+  assert.equal(computeSnoozedTime('08:00', undefined, midMorning, 15), '10:25');
+});
+
+test('getPrnDoseConfig and computePrnStockDeduction prevent wiping out a bottle on 1 spray', () => {
+  const nazivin: Medication = {
+    ...sampleMed,
+    id: 'm-naz',
+    name: 'Називин',
+    form_type: 'spray',
+    quantity_current: 1,
+    quantity_total: 1,
+    unit: 'флак.',
+  };
+  const sprayCfg = getPrnDoseConfig(nazivin);
+  assert.equal(sprayCfg.doseUnit, 'впрыск.');
+  assert.equal(sprayCfg.isContainerUnit, true);
+  // 1 or 2 sprays must NOT deduct 1 whole bottle!
+  assert.equal(computePrnStockDeduction(nazivin, 1), 0);
+  assert.equal(computePrnStockDeduction(nazivin, 2), 0);
+
+  // Regular tablets DO deduct the exact tablet count
+  const tabCfg = getPrnDoseConfig(sampleMed);
+  assert.equal(tabCfg.doseUnit, 'табл.');
+  assert.equal(tabCfg.isContainerUnit, false);
+  assert.equal(computePrnStockDeduction(sampleMed, 1.5), 1.5);
 });

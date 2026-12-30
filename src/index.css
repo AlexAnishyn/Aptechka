@@ -1235,31 +1235,31 @@
   --nav-glow: none;
 }
 
-/* Senior Mode ergonomic typography & touch target elevation */
+/* Senior Mode: TRUE global root font-size scaling + ergonomic touch targets.
+   Scaling html.senior-mode scales EVERY rem-based Tailwind text, spacing, and button immediately! */
+html.senior-mode {
+  font-size: 18.5px;
+}
+
+@media (min-width: 640px) {
+  html.senior-mode {
+    font-size: 19.5px;
+  }
+}
+
 .senior-mode {
-  font-size: 1.18rem;
   line-height: 1.55;
 }
 
-.senior-mode h1 {
-  font-size: 1.85rem;
-  line-height: 1.2;
-}
-
-.senior-mode h2 {
-  font-size: 1.45rem;
-  line-height: 1.25;
-}
-
 .senior-mode .senior-btn {
-  min-height: 58px;
-  font-size: 1.08rem;
-  padding-left: 1.25rem;
-  padding-right: 1.25rem;
+  min-height: 54px;
+  padding-left: 1.15rem;
+  padding-right: 1.15rem;
 }
 
 .senior-mode .senior-subtext {
   font-size: 1rem;
+  line-height: 1.5;
 }
 
 /* Dedicated print layout for Doctor Clinical Report */

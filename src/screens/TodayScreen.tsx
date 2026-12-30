@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   BellRing,
   Check,
   ChevronDown,
@@ -8,8 +9,11 @@ import {
   Clock,
   Leaf,
   Lightbulb,
+  Loader2,
+  MessageSquareText,
   Mic,
   MicOff,
+  Minus,
   Moon,
   Pencil,
   PhoneCall,
@@ -34,10 +38,13 @@ import type {
 } from '../types/models';
 import { PillAvatar } from '../components/PillAvatar';
 import { ProgressRing } from '../components/ProgressRing';
+import { MedicationSelect } from '../components/MedicationSelect';
+import type { NavTabId } from '../components/NavCategoryIcon';
 import { cleanTelHref } from '../utils/phoneUtils';
 import {
   buildDailySchedule,
   formatRussianDate,
+  getPrnDoseConfig,
   MEAL_LABELS,
   PERIOD_LABELS,
   toIsoDate,
@@ -51,6 +58,7 @@ import {
 } from '../utils/voiceUtils';
 import { evaluateDailyLimit } from '../utils/dailyLimitEngine';
 import { parseTodayVoiceCommand } from '../utils/voiceCommandParser';
+import { askMedicalAssistant } from '../services/aiClient';
 import { buildDoseCareTips } from '../utils/doseTips';
 import type { EmergencyCountryInfo } from '../utils/emergencyGeo';
 
@@ -59,14 +67,18 @@ interface TodayScreenProps {
   activeMember: FamilyMember;
   safetyAlerts: SafetyAlert[];
   emergencyInfo: EmergencyCountryInfo;
+  extraDoseAlert?: { id: string; text: string } | null;
+  onDismissExtraDoseAlert?: () => void;
   onTakeDose: (dose: ScheduledDoseItem) => void;
   onTakePeriod: (doses: ScheduledDoseItem[]) => void;
   onSnoozeDose: (dose: ScheduledDoseItem) => void;
-  onRecordPrnIntake: (medicationId: string) => void;
+  onRecordPrnIntake: (medicationId: string, amount: number, doseUnit: string) => void;
   onAddDiaryEntry: (entry: Omit<HealthDiaryEntry, 'id'>) => void;
   onUpdateEmergencyPhone: (phone: string) => void;
   onOpenAlarmSettings: () => void;
   onOpenQuickAdd: () => void;
+  onNavigateTab?: (tab: NavTabId) => void;
+  onOpenSettings?: () => void;
 }
 
 const PERIOD_ORDER: DayPeriod[] = ['morning', 'day', 'evening', 'night'];
@@ -118,16 +130,27 @@ const PERIOD_STYLES: Record<
 
 const QUICK_VOICE_EXAMPLES = [
   'Выпил утренние',
-  'Давление 130 на 80, пульс 70',
-  'Кислород 98',
   'Что пить вечером?',
+  'Сколько осталось лекарств?',
+  'Давление 130 на 80',
 ];
+
+interface VoiceResponseCard {
+  heard: string;
+  title: string;
+  answer: string;
+  tone: 'ok' | 'warn';
+  navTab?: NavTabId;
+  navLabel?: string;
+}
 
 export const TodayScreen: React.FC<TodayScreenProps> = ({
   db,
   activeMember,
   safetyAlerts,
   emergencyInfo,
+  extraDoseAlert,
+  onDismissExtraDoseAlert,
   onTakeDose,
   onTakePeriod,
   onSnoozeDose,
@@ -136,18 +159,19 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   onUpdateEmergencyPhone,
   onOpenAlarmSettings,
   onOpenQuickAdd,
+  onNavigateTab,
+  onOpenSettings,
 }) => {
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
+  const [liveInterim, setLiveInterim] = useState('');
+  const [voiceLoading, setVoiceLoading] = useState(false);
   const stopVoiceRef = React.useRef<(() => void) | null>(null);
   const [editingEmergency, setEditingEmergency] = useState(false);
   const [emergencyDraft, setEmergencyDraft] = useState('');
-  const [voiceFeedback, setVoiceFeedback] = useState<{
-    text: string;
-    tone: 'ok' | 'warn';
-  } | null>(null);
+  const [voiceCard, setVoiceCard] = useState<VoiceResponseCard | null>(null);
 
-  // Collapsible Simple Daily Limit / PRN Panel (actual pharmacy medicines only)
+  // Collapsible Off-Schedule Intake (PRN) Panel
   const pharmacyMeds = useMemo(
     () => db.medications.filter((m) => m.in_pharmacy !== false),
     [db.medications],
@@ -161,12 +185,24 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
     return otc?.id || pharmacyMeds[0]?.id || '';
   }, [pharmacyMeds]);
   const [prnMedId, setPrnMedId] = useState<string>('');
+  const [prnAmount, setPrnAmount] = useState<number>(1);
   const [prnTakenNotice, setPrnTakenNotice] = useState<string | null>(null);
 
   const selectedPrnMed = useMemo(
     () => pharmacyMeds.find((m) => m.id === (prnMedId || defaultPrnMedId)) || pharmacyMeds[0] || null,
     [pharmacyMeds, prnMedId, defaultPrnMedId],
   );
+
+  const prnConfig = useMemo(
+    () => (selectedPrnMed ? getPrnDoseConfig(selectedPrnMed) : null),
+    [selectedPrnMed],
+  );
+
+  useEffect(() => {
+    if (prnConfig) {
+      setPrnAmount(prnConfig.defaultAmount);
+    }
+  }, [selectedPrnMed?.id, prnConfig?.defaultAmount]);
 
   const today = useMemo(() => new Date(), []);
   const todayStr = useMemo(() => toIsoDate(today), [today]);
@@ -195,6 +231,13 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       memberId: activeMember.id,
     });
   }, [selectedPrnMed, db.medications, memberLogs, activeMember.id]);
+
+  const todayPrnLogs = useMemo(() => {
+    return memberLogs
+      .filter((l) => l.course_id === 'prn' && (l.taken_at || l.scheduled_at).startsWith(todayStr))
+      .slice()
+      .reverse();
+  }, [memberLogs, todayStr]);
 
   const takenCount = schedule.filter((d) => d.status === 'taken').length;
   const totalCount = schedule.length;
@@ -263,21 +306,43 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
     });
   };
 
-  const executeVoiceCommand = (rawCommand: string) => {
-    const parsed = parseTodayVoiceCommand(rawCommand, schedule);
+  const handleSpeakVoiceCard = (text: string) => {
+    if (speakingKey === 'voice-card') {
+      stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    setSpeakingKey('voice-card');
+    speakRussian(text, {
+      engine: db.settings.voice_engine,
+      voicePreset: db.settings.voice_preset,
+      speechRate: db.settings.speech_rate,
+      apiBaseUrl: db.settings.api_base_url,
+      onStart: () => setSpeakingKey('voice-card'),
+      onEnd: () => setSpeakingKey((prev) => (prev === 'voice-card' ? null : prev)),
+    }).catch(() => {
+      setSpeakingKey((prev) => (prev === 'voice-card' ? null : prev));
+    });
+  };
+
+  const executeVoiceCommand = async (rawCommand: string) => {
+    const cleanCmd = rawCommand.trim();
+    if (!cleanCmd) return;
+    setLiveInterim('');
+    const parsed = parseTodayVoiceCommand(cleanCmd, schedule);
 
     if (parsed.kind === 'take_period') {
       const pendingInPeriod = grouped[parsed.period].filter((d) => d.status !== 'taken');
       if (pendingInPeriod.length === 0) {
         const msg = `Все ${parsed.label} приёмы уже отмечены как выпитые.`;
-        setVoiceFeedback({ text: msg, tone: 'ok' });
+        setVoiceCard({ heard: cleanCmd, title: 'Приёмы уже отмечены', answer: msg, tone: 'ok' });
         speakFeedback(msg);
         return;
       }
       onTakePeriod(pendingInPeriod);
       const names = pendingInPeriod.map((d) => d.medication.name).join(', ');
       const msg = `Отмечены ${parsed.label} приёмы (${pendingInPeriod.length}): ${names}.`;
-      setVoiceFeedback({ text: msg, tone: 'ok' });
+      setVoiceCard({ heard: cleanCmd, title: 'Приёмы отмечены', answer: msg, tone: 'ok' });
       speakFeedback(msg);
       return;
     }
@@ -287,12 +352,12 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       if (dose) {
         if (dose.status === 'taken') {
           const msg = `${dose.medication.name} в ${dose.time} уже отмечен как принятый.`;
-          setVoiceFeedback({ text: msg, tone: 'ok' });
+          setVoiceCard({ heard: cleanCmd, title: 'Уже принято', answer: msg, tone: 'ok' });
           speakFeedback(msg);
         } else {
           onTakeDose(dose);
           const msg = `Отлично, отметил приём: ${dose.medication.name} (${dose.time}).`;
-          setVoiceFeedback({ text: msg, tone: 'ok' });
+          setVoiceCard({ heard: cleanCmd, title: 'Приём отмечен', answer: msg, tone: 'ok' });
           speakFeedback(msg);
         }
         return;
@@ -312,21 +377,42 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
         recorded_at: new Date().toISOString(),
       });
       if (v.type === 'bp') {
-        const msg = `Записал в дневник давление ${primaryValue}/${v.value_secondary ?? 80}${
+        const msg = `Записал в раздел «Здоровье» давление ${primaryValue}/${v.value_secondary ?? 80}${
           v.pulse ? `, пульс ${v.pulse}` : ''
         }.`;
-        setVoiceFeedback({ text: msg, tone: primaryValue >= 160 ? 'warn' : 'ok' });
+        setVoiceCard({
+          heard: cleanCmd,
+          title: 'Замер давления сохранён',
+          answer: msg,
+          tone: primaryValue >= 160 ? 'warn' : 'ok',
+          navTab: 'card',
+          navLabel: 'Открыть «Здоровье»',
+        });
         speakFeedback(msg);
       } else if (v.type === 'spo2') {
         const low = primaryValue < 92;
         const msg = low
           ? `Внимание! Кислород в крови ${primaryValue}% ниже нормы. При одышке наберите 103.`
-          : `Записал в дневник кислород в крови: ${primaryValue}%.`;
-        setVoiceFeedback({ text: msg, tone: low ? 'warn' : 'ok' });
+          : `Записал в раздел «Здоровье» кислород в крови: ${primaryValue}%.`;
+        setVoiceCard({
+          heard: cleanCmd,
+          title: low ? 'Низкий уровень кислорода' : 'Замер SpO₂ сохранён',
+          answer: msg,
+          tone: low ? 'warn' : 'ok',
+          navTab: 'card',
+          navLabel: 'Открыть «Здоровье»',
+        });
         speakFeedback(msg);
       } else {
-        const msg = `Записал в дневник температуру ${primaryValue} °C.`;
-        setVoiceFeedback({ text: msg, tone: primaryValue >= 38.5 ? 'warn' : 'ok' });
+        const msg = `Записал в раздел «Здоровье» температуру ${primaryValue} °C.`;
+        setVoiceCard({
+          heard: cleanCmd,
+          title: 'Температура сохранена',
+          answer: msg,
+          tone: primaryValue >= 38.5 ? 'warn' : 'ok',
+          navTab: 'card',
+          navLabel: 'Открыть «Здоровье»',
+        });
         speakFeedback(msg);
       }
       return;
@@ -337,22 +423,130 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       const pending = targetList.filter((d) => d.status !== 'taken');
       const periodName = parsed.period ? PERIOD_LABELS[parsed.period].title.toLowerCase() : 'сегодня';
       if (pending.length === 0) {
-        const msg = `На ${periodName} невыпитых лекарств не осталось.`;
-        setVoiceFeedback({ text: msg, tone: 'ok' });
+        const msg = `На ${periodName} невыпитых лекарств не осталось. Все приёмы выполнены.`;
+        setVoiceCard({ heard: cleanCmd, title: `Расписание: ${periodName}`, answer: msg, tone: 'ok' });
         speakFeedback(msg);
       } else {
-        const summary = pending.map((d) => `${d.medication.name} в ${d.time}`).join(', ');
-        const msg = `На ${periodName} осталось принять: ${summary}.`;
-        setVoiceFeedback({ text: msg, tone: 'ok' });
-        speakFeedback(msg);
+        const lines = pending.map(
+          (d) => `• ${d.log?.snoozed_until || d.time} — ${d.medication.name} (${d.course.dose_text})`,
+        );
+        const spoken = `На ${periodName} осталось принять: ${pending
+          .map((d) => `${d.medication.name} в ${d.log?.snoozed_until || d.time}`)
+          .join(', ')}.`;
+        setVoiceCard({
+          heard: cleanCmd,
+          title: `Осталось принять (${pending.length})`,
+          answer: lines.join('\n'),
+          tone: 'ok',
+        });
+        speakFeedback(spoken);
       }
       return;
     }
 
-    setVoiceFeedback({
-      text: `Команда «${rawCommand}» не распознана. Скажите, например: «Выпил утренние» или «Давление 130 на 80».`,
-      tone: 'warn',
+    if (parsed.kind === 'query_stock') {
+      const q = parsed.medicationQuery?.toLowerCase() || '';
+      const matched = q
+        ? pharmacyMeds.filter(
+            (m) => m.name.toLowerCase().includes(q) || m.inn.toLowerCase().includes(q),
+          )
+        : pharmacyMeds;
+
+      if (matched.length === 0) {
+        const msg = q
+          ? `В домашней аптечке не найдено лекарство по запросу «${parsed.medicationQuery}».`
+          : 'Домашняя аптечка пока пуста.';
+        setVoiceCard({
+          heard: cleanCmd,
+          title: 'Запасы аптечки',
+          answer: msg,
+          tone: 'warn',
+          navTab: 'pharmacy',
+          navLabel: 'Открыть Аптечку',
+        });
+        speakFeedback(msg);
+        return;
+      }
+
+      const lowMeds = matched.filter((m) => m.quantity_current <= db.settings.low_stock_threshold);
+      const lines = matched.slice(0, 6).map(
+        (m) => `• ${m.name} (${m.dosage}) — осталось ${m.quantity_current} из ${m.quantity_total} ${m.unit}`,
+      );
+      const summary =
+        lowMeds.length > 0 && !q
+          ? `Заканчиваются (${lowMeds.length}): ${lowMeds.map((m) => `${m.name} (${m.quantity_current} ${m.unit})`).join(', ')}.\n\n${lines.join('\n')}`
+          : lines.join('\n');
+      setVoiceCard({
+        heard: cleanCmd,
+        title: q ? `Остаток: ${matched[0].name}` : `Запасы в аптечке (${matched.length})`,
+        answer: summary,
+        tone: lowMeds.length > 0 ? 'warn' : 'ok',
+        navTab: 'pharmacy',
+        navLabel: 'Открыть Аптечку',
+      });
+      speakFeedback(
+        q
+          ? `${matched[0].name}: осталось ${matched[0].quantity_current} ${matched[0].unit}.`
+          : lowMeds.length > 0
+            ? `В аптечке ${matched.length} препаратов, заканчиваются: ${lowMeds.map((m) => m.name).join(', ')}.`
+            : `В аптечке ${matched.length} препаратов, запасов достаточно.`,
+      );
+      return;
+    }
+
+    if (parsed.kind === 'navigate') {
+      const targetLabels: Record<typeof parsed.target, string> = {
+        today: 'экран «Сегодня»',
+        pharmacy: 'раздел «Аптечка»',
+        recipes: 'раздел «Курсы»',
+        card: 'раздел «Здоровье»',
+        assistant: 'раздел «Помощник»',
+        settings: '«Настройки»',
+        alarm: 'настройку будильника',
+        quick_add: 'форму добавления в график',
+      };
+      if (parsed.target === 'settings') onOpenSettings?.();
+      else if (parsed.target === 'alarm') onOpenAlarmSettings();
+      else if (parsed.target === 'quick_add') onOpenQuickAdd();
+      else onNavigateTab?.(parsed.target);
+
+      const msg = `Открываю ${targetLabels[parsed.target]}.`;
+      setVoiceCard({ heard: cleanCmd, title: 'Переход выполнен', answer: msg, tone: 'ok' });
+      speakFeedback(msg);
+      return;
+    }
+
+    // Universal fallback: ask assistant with full context of medications, schedule & health profile
+    setVoiceLoading(true);
+    setVoiceCard({
+      heard: cleanCmd,
+      title: 'Подбираю ответ по вашей аптечке...',
+      answer: 'Проверяю расписание, запасы и совместимость препаратов.',
+      tone: 'ok',
     });
+    try {
+      const res = await askMedicalAssistant(cleanCmd, db, db.chat_messages, activeMember);
+      setVoiceCard({
+        heard: cleanCmd,
+        title: res.isEmergency ? 'Важное предупреждение' : 'Ответ по вашей аптечке',
+        answer: res.answer,
+        tone: res.hasWarning || res.isEmergency ? 'warn' : 'ok',
+        navTab: 'assistant',
+        navLabel: 'Продолжить в Помощнике',
+      });
+      speakFeedback(res.answer.split('\n').slice(0, 2).join(' '));
+    } catch {
+      setVoiceCard({
+        heard: cleanCmd,
+        title: 'Голосовая команда',
+        answer: 'Не удалось обработать запрос. Попробуйте переформулировать или откройте раздел «Помощник».',
+        tone: 'warn',
+        navTab: 'assistant',
+        navLabel: 'Открыть Помощник',
+      });
+    } finally {
+      setVoiceLoading(false);
+    }
   };
 
   const handleStartVoiceCommand = () => {
@@ -363,9 +557,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       return;
     }
     setVoiceListening(true);
-    setVoiceFeedback(null);
+    setLiveInterim('');
     const stop = startRussianVoiceInput(
       (transcript) => {
+        setLiveInterim('');
         executeVoiceCommand(transcript);
       },
       () => {
@@ -375,8 +570,15 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       {
         extraVocab: db.medications.map((m) => m.name),
         apiBaseUrl: db.settings.api_base_url,
+        onInterim: (partial) => setLiveInterim(partial),
         onError: (msg) => {
-          setVoiceFeedback({ text: msg, tone: 'warn' });
+          setLiveInterim('');
+          setVoiceCard({
+            heard: 'Голосовой ввод',
+            title: 'Не удалось услышать команду',
+            answer: msg,
+            tone: 'warn',
+          });
         },
       },
     );
@@ -385,13 +587,47 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   };
 
   const handlePrnTake = () => {
-    if (!selectedPrnMed) return;
-    onRecordPrnIntake(selectedPrnMed.id);
-    setPrnTakenNotice(`Записан внеплановый приём: ${selectedPrnMed.name} (${selectedPrnMed.dosage}).`);
+    if (!selectedPrnMed || !prnConfig) return;
+    onRecordPrnIntake(selectedPrnMed.id, prnAmount, prnConfig.doseUnit);
+    setPrnTakenNotice(
+      `Записано: ${selectedPrnMed.name} — ${prnAmount} ${prnConfig.doseUnit}${
+        prnConfig.isContainerUnit ? ' (флакон в аптечке не списан целиком)' : ''
+      }.`,
+    );
   };
 
   return (
     <div className="space-y-5 min-w-0 max-w-full">
+      {extraDoseAlert && (
+        <div
+          role="alert"
+          data-testid="extra-dose-warning"
+          className="rounded-2xl bg-[var(--danger-soft)] border-2 border-[var(--danger-border)] p-4 flex items-start justify-between gap-3 shadow-xs"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-[var(--danger-text)] shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-display font-bold text-sm sm:text-base text-[var(--danger-text)]">
+                Зафиксирован дополнительный приём
+              </p>
+              <p className="text-xs sm:text-sm text-[var(--text-primary)] leading-snug">
+                {extraDoseAlert.text}
+              </p>
+            </div>
+          </div>
+          {onDismissExtraDoseAlert && (
+            <button
+              type="button"
+              onClick={onDismissExtraDoseAlert}
+              aria-label="Скрыть предупреждение о дополнительном приёме"
+              className="w-8 h-8 rounded-lg bg-[var(--bg-surface)]/80 hover:bg-[var(--bg-surface)] text-[var(--text-primary)] flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start min-w-0">
         {/* Left summary column */}
         <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-20 min-w-0">
@@ -415,7 +651,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                 </p>
                 <p className="senior-subtext text-sm text-[var(--text-secondary)] break-words">
                   {nextPending && nextPending.status !== 'taken'
-                    ? `Ближайший: ${nextPending.medication.name} в ${nextPending.time}`
+                    ? `Ближайший: ${nextPending.medication.name} в ${nextPending.log?.snoozed_until || nextPending.time}`
                     : totalCount > 0
                       ? 'Отличная дисциплина сегодня.'
                       : 'Нажмите «Добавить в график приёма» ниже.'}
@@ -526,10 +762,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
             </div>
           </section>
 
-          {/* Clear Everyday Single-Dose / Off-Schedule Safety Tracker */}
+          {/* Clear Everyday Single-Dose / Off-Schedule Tracker */}
           {pharmacyMeds.length > 0 && (
             <section
-              aria-label="Выпил вне расписания и контроль дневной нормы"
+              aria-label="Выпил вне расписания"
               className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3"
             >
               <button
@@ -539,10 +775,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                   setPrnTakenNotice(null);
                 }}
                 aria-expanded={showPrnPanel}
-                className="w-full flex items-center justify-between gap-2 text-left"
+                className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
+                  <span className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[var(--accent-text)] flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
@@ -550,7 +786,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                       Выпил вне расписания
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Разовая таблетка (от боли, жара) и контроль суточной нормы
+                      Выберите препарат и количество принятой дозы
                     </p>
                   </div>
                 </div>
@@ -561,38 +797,98 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                 )}
               </button>
 
-              {showPrnPanel && selectedPrnMed && dailyLimitStatus && (
-                <div className="space-y-3 pt-2 border-t border-[var(--border-soft)]">
-                  <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                    Если выпили таблетку не по графику — например, обезболивающее или от температуры — отметьте её здесь. Aptechka учтёт остаток и проверит, не превышена ли безопасная норма за 24 часа.
-                  </p>
-                  <div>
-                    <label
-                      htmlFor="prn-med-select"
-                      className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
-                    >
-                      Какое лекарство выпили?
-                    </label>
-                    <select
-                      id="prn-med-select"
+              {showPrnPanel && selectedPrnMed && prnConfig && dailyLimitStatus && (
+                <div className="space-y-3.5 pt-3 border-t border-[var(--border-soft)]">
+                  {/* Step 1: Styled Medication Picker with Image */}
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-bold text-[var(--text-secondary)]">
+                      1. Выберите лекарство
+                    </span>
+                    <MedicationSelect
+                      medications={pharmacyMeds}
                       value={selectedPrnMed.id}
-                      onChange={(e) => {
-                        setPrnMedId(e.target.value);
+                      onChange={(id) => {
+                        setPrnMedId(id);
                         setPrnTakenNotice(null);
                       }}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-sm font-semibold text-[var(--text-primary)]"
-                    >
-                      {pharmacyMeds.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name} ({m.dosage}) · ост. {m.quantity_current} {m.unit}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel="Какое лекарство выпили вне расписания"
+                    />
                   </div>
 
-                  {/* Clean single-bar daily limit gauge */}
+                  {/* Step 2: Dose Amount Quick Chips + Stepper in proper form units */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[var(--text-secondary)]">
+                        2. Сколько приняли?
+                      </span>
+                      <span className="text-xs font-semibold text-[var(--accent-text)]">
+                        {prnAmount} {prnConfig.doseUnit}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {prnConfig.quickAmounts.map((amt) => {
+                        const active = Math.abs(prnAmount - amt) < 0.01;
+                        return (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => setPrnAmount(amt)}
+                            className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                                : 'bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
+                            }`}
+                          >
+                            {amt} {prnConfig.doseUnit}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrnAmount((cur) =>
+                            Math.max(prnConfig.min, Number((cur - prnConfig.step).toFixed(2))),
+                          )
+                        }
+                        aria-label="Уменьшить дозу"
+                        className="w-10 h-10 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      >
+                        <Minus className="w-4 h-4" />
+                      </button>
+                      <div className="text-center">
+                        <span className="font-mono-num text-base font-extrabold text-[var(--text-primary)]">
+                          {prnAmount}
+                        </span>{' '}
+                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                          {prnConfig.doseUnit}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrnAmount((cur) => Number((cur + prnConfig.step).toFixed(2)))
+                        }
+                        aria-label="Увеличить дозу"
+                        className="w-10 h-10 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {prnConfig.stockNote && (
+                      <p className="text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-muted)] px-3 py-1.5 rounded-lg border border-[var(--border-soft)]">
+                        {prnConfig.stockNote}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Compact Daily Limit Gauge */}
                   <div
-                    className={`app-card-inner p-3 space-y-2 border ${
+                    className={`rounded-xl p-3 space-y-1.5 border ${
                       dailyLimitStatus.level === 'limit_reached'
                         ? 'bg-[var(--danger-soft)] border-[var(--danger-border)]'
                         : dailyLimitStatus.level === 'caution'
@@ -618,8 +914,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                             : 'В норме'}
                       </span>
                     </div>
-
-                    <div className="h-2.5 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-soft)]">
+                    <div className="h-2 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-soft)]">
                       <div
                         className="h-full rounded-full transition-all"
                         style={{
@@ -633,30 +928,64 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                         }}
                       />
                     </div>
-
-                    <p className="text-xs text-[var(--text-secondary)] leading-snug">
-                      {dailyLimitStatus.warningText}
-                    </p>
                   </div>
 
                   <button
                     type="button"
-                    disabled={dailyLimitStatus.level === 'limit_reached' || selectedPrnMed.quantity_current <= 0}
+                    disabled={
+                      dailyLimitStatus.level === 'limit_reached' ||
+                      (!prnConfig.isContainerUnit && selectedPrnMed.quantity_current <= 0)
+                    }
                     onClick={handlePrnTake}
-                    className="app-btn w-full min-h-[44px] px-4 bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center justify-center gap-2"
+                    className="app-btn w-full min-h-[46px] px-4 bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-btn-text)] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Pill className="w-4 h-4" />
                     <span>
                       {dailyLimitStatus.level === 'limit_reached'
                         ? 'Суточный лимит исчерпан'
-                        : `Принять 1 дозу (${selectedPrnMed.dosage})`}
+                        : `Записать: ${prnAmount} ${prnConfig.doseUnit}`}
                     </span>
                   </button>
 
                   {prnTakenNotice && (
-                    <p role="status" className="text-xs font-semibold text-[var(--accent-text)]">
+                    <div
+                      role="status"
+                      className="rounded-xl px-3 py-2 bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)]"
+                    >
                       {prnTakenNotice}
-                    </p>
+                    </div>
+                  )}
+
+                  {todayPrnLogs.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--border-soft)]">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+                        Принято вне расписания сегодня ({todayPrnLogs.length})
+                      </p>
+                      <div className="space-y-1">
+                        {todayPrnLogs.slice(0, 4).map((log) => {
+                          const med = db.medications.find((m) => m.id === log.medication_id);
+                          const timeStr = log.taken_at
+                            ? new Date(log.taken_at).toLocaleTimeString('ru-RU', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '';
+                          return (
+                            <div
+                              key={log.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface-muted)] text-xs"
+                            >
+                              <span className="font-semibold text-[var(--text-primary)] truncate">
+                                {med?.name || 'Препарат'} · {log.note?.replace(/^Внеплановый приём:\s*/i, '') || '1 доза'}
+                              </span>
+                              <span className="font-mono-num text-[var(--text-secondary)] shrink-0">
+                                {timeStr}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -730,10 +1059,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
 
         {/* Right chronological timeline: Voice Commands + Strongly Separated Day Periods */}
         <div className="lg:col-span-8 space-y-6">
-          {/* Compact Voice Command Bar */}
+          {/* Universal Voice Command Bar with Live Recognition & Visual Response Card */}
           <section
             aria-label="Голосовые команды на главном экране"
-            className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 space-y-3"
+            className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -741,7 +1070,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                   Голосовые команды
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Скажите вслух или нажмите пример — отмечу приём или запишу показатели
+                  Спросите про лекарства, отметьте приём, запишите давление или откройте любой раздел
                 </p>
               </div>
               {speechOk && (
@@ -749,9 +1078,9 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                   type="button"
                   onClick={handleStartVoiceCommand}
                   aria-label="Сказать голосовую команду"
-                  className={`app-btn senior-btn min-h-[44px] px-4 font-semibold text-sm inline-flex items-center gap-2 border transition-colors shrink-0 ${
+                  className={`app-btn senior-btn min-h-[44px] px-4 font-semibold text-sm inline-flex items-center gap-2 border transition-colors shrink-0 cursor-pointer ${
                     voiceListening
-                      ? 'bg-[var(--danger)] text-white border-[var(--danger)]'
+                      ? 'bg-[var(--danger)] text-white border-[var(--danger)] animate-pulse'
                       : 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] border-[var(--accent)]'
                   }`}
                 >
@@ -761,29 +1090,106 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
               )}
             </div>
 
+            {voiceListening && (
+              <div className="rounded-xl px-3.5 py-2.5 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-xs sm:text-sm font-semibold text-[var(--danger-text)] flex items-center gap-2">
+                <Mic className="w-4 h-4 shrink-0 animate-pulse" />
+                <span>
+                  {liveInterim ? `Слышу: «${liveInterim}»` : 'Говорите чётко — я записываю ваш запрос...'}
+                </span>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-1.5">
               {QUICK_VOICE_EXAMPLES.map((cmd) => (
                 <button
                   key={cmd}
                   type="button"
                   onClick={() => executeVoiceCommand(cmd)}
-                  className="min-h-[34px] px-3 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] transition-colors"
+                  className="min-h-[34px] px-3 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   «{cmd}»
                 </button>
               ))}
             </div>
 
-            {voiceFeedback && (
+            {voiceCard && (
               <div
                 role="status"
-                className={`rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold border ${
-                  voiceFeedback.tone === 'warn'
-                    ? 'bg-[var(--warn-soft)] border-[var(--warn-border)] text-[var(--warn-text)]'
-                    : 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                data-testid="voice-response-card"
+                className={`rounded-2xl p-4 border-2 shadow-xs space-y-2.5 ${
+                  voiceCard.tone === 'warn'
+                    ? 'bg-[var(--warn-soft)] border-[var(--warn-border)]'
+                    : 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
                 }`}
               >
-                {voiceFeedback.text}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        voiceCard.tone === 'warn'
+                          ? 'bg-[var(--warn)]/20 text-[var(--warn-text)]'
+                          : 'bg-[var(--accent)]/15 text-[var(--accent-text)]'
+                      }`}
+                    >
+                      {voiceLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <MessageSquareText className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-display font-bold text-sm sm:text-base text-[var(--text-primary)] leading-tight">
+                        {voiceCard.title}
+                      </p>
+                      <p className="text-xs text-[var(--text-secondary)] truncate">
+                        Вы сказали: «{voiceCard.heard}»
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (speakingKey === 'voice-card') {
+                        stopSpeaking();
+                        setSpeakingKey(null);
+                      }
+                      setVoiceCard(null);
+                    }}
+                    aria-label="Закрыть ответ голосовой команды"
+                    className="w-8 h-8 rounded-lg bg-[var(--bg-surface)]/80 hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-[var(--bg-surface)]/90 border border-[var(--border-soft)] p-3 text-sm text-[var(--text-primary)] whitespace-pre-line leading-relaxed">
+                  {voiceCard.answer}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSpeakVoiceCard(voiceCard.answer)}
+                    className="min-h-[36px] px-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-bold text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {speakingKey === 'voice-card' ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{speakingKey === 'voice-card' ? 'Стоп' : 'Озвучить ответ'}</span>
+                  </button>
+                  {voiceCard.navTab && voiceCard.navLabel && onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab(voiceCard.navTab!)}
+                      className="min-h-[36px] px-3 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{voiceCard.navLabel}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </section>
@@ -888,9 +1294,23 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                                     <h3 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)] leading-snug">
                                       {dose.medication.name}
                                     </h3>
-                                    <span className="font-mono-num text-base font-bold text-[var(--text-primary)] px-2.5 py-0.5 rounded-lg bg-[var(--bg-surface)]/90 border border-[var(--border-soft)]">
-                                      {dose.time}
-                                    </span>
+                                    {isSnoozed && dose.log?.snoozed_until ? (
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-mono-num text-xs text-[var(--text-secondary)] line-through">
+                                          {dose.time}
+                                        </span>
+                                        <span
+                                          data-testid="snoozed-time-badge"
+                                          className="font-mono-num text-base font-extrabold text-[var(--warn-text)] px-2.5 py-0.5 rounded-lg bg-[var(--warn-soft)] border border-[var(--warn-border)]"
+                                        >
+                                          {dose.log.snoozed_until}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="font-mono-num text-base font-bold text-[var(--text-primary)] px-2.5 py-0.5 rounded-lg bg-[var(--bg-surface)]/90 border border-[var(--border-soft)]">
+                                        {dose.time}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <p className="text-sm text-[var(--text-secondary)] truncate mt-0.5 flex items-center gap-1.5">
@@ -922,8 +1342,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                                     )}
                                     {isSnoozed && (
                                       <span className="font-semibold text-[var(--warn-text)]">
-                                        Отложено на 15 мин
-                                        {dose.log?.snoozed_until ? ` (до ${dose.log.snoozed_until})` : ''}
+                                        Перенесено на {dose.log?.snoozed_until || '15 мин'} (будильник сработает в новое время)
                                       </span>
                                     )}
                                     {dose.course.is_critical && !isTaken && (

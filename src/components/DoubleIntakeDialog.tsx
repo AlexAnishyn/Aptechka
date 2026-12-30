@@ -78,7 +78,7 @@ export const DoubleIntakeDialog: React.FC<DoubleIntakeDialogProps> = ({
             onClick={onUndoTaken}
             className="senior-btn w-full min-h-[50px] rounded-2xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] border border-[var(--border-soft)] font-semibold transition-colors"
           >
-            Отменить отметку приёма (верну в остаток)
+            Отменить отметку приёма
           </button>
           <button
             type="button"

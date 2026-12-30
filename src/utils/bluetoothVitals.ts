@@ -5,6 +5,10 @@
  * - Heart Rate Service (0x180D) -> Heart Rate Measurement (0x2A37)
  * - Blood Pressure Service (0x1810) -> Blood Pressure Measurement (0x2A35)
  * - Pulse Oximeter Service (0x1822) -> PLX Spot-Check (0x2A5E) / Continuous (0x2A5F)
+ *
+ * Also supports real CSV/JSON file import from fitness tracker apps
+ * (Mi Fitness, Zepp Life, Apple Health, Google Fit, Garmin) when browser/iframe
+ * blocks Web Bluetooth.
  */
 
 export interface SmartBandVitalsReading {
@@ -18,7 +22,11 @@ export interface SmartBandVitalsReading {
 
 export type SmartBandConnectionResult =
   | { ok: true; reading: SmartBandVitalsReading }
-  | { ok: false; error: string; code: 'unsupported' | 'cancelled' | 'no_data' | 'error' };
+  | {
+      ok: false;
+      error: string;
+      code: 'unsupported' | 'blocked_by_policy' | 'cancelled' | 'no_data' | 'error';
+    };
 
 export const GATT_HEART_RATE_SERVICE = 0x180d;
 export const GATT_HEART_RATE_MEASUREMENT = 0x2a37;
@@ -44,7 +52,6 @@ export function decodeIeee11073Sfloat(raw: number): number {
 
 /**
  * Parses standard Bluetooth SIG Heart Rate Measurement characteristic (0x2A37).
- * Bit 0 of flags byte: 0 = UINT8 HR at offset 1, 1 = UINT16 LE HR at offset 1.
  */
 export function parseHeartRateMeasurement(data: DataView): number | null {
   if (data.byteLength < 2) return null;
@@ -61,7 +68,6 @@ export function parseHeartRateMeasurement(data: DataView): number | null {
 
 /**
  * Parses standard Bluetooth SIG Blood Pressure Measurement characteristic (0x2A35).
- * Returns systolic, diastolic (in mmHg), and optional pulse rate if present.
  */
 export function parseBloodPressureMeasurement(data: DataView): {
   systolic: number;
@@ -78,13 +84,12 @@ export function parseBloodPressureMeasurement(data: DataView): {
   let dia = decodeIeee11073Sfloat(data.getUint16(3, true));
   if (!Number.isFinite(sys) || !Number.isFinite(dia)) return null;
 
-  // Convert kPa to mmHg if cuff reports kPa
   if (isKpa) {
     sys = sys * 7.50062;
     dia = dia * 7.50062;
   }
 
-  let offset = 7; // flags (1) + sys (2) + dia (2) + MAP (2)
+  let offset = 7;
   if (hasTimestamp) offset += 7;
   let pulse: number | undefined;
   if (hasPulseRate && data.byteLength >= offset + 2) {
@@ -107,7 +112,6 @@ export function parseBloodPressureMeasurement(data: DataView): {
 
 /**
  * Parses standard Bluetooth SIG Pulse Oximeter Measurement (0x2A5E / 0x2A5F).
- * Byte 0: flags, Bytes 1-2: SpO2 SFLOAT, Bytes 3-4: Pulse Rate SFLOAT.
  */
 export function parsePulseOximeterMeasurement(data: DataView): {
   spo2: number;
@@ -126,7 +130,8 @@ export function parsePulseOximeterMeasurement(data: DataView): {
 export function isWebBluetoothSupported(): boolean {
   return (
     typeof navigator !== 'undefined' &&
-    typeof (navigator as unknown as { bluetooth?: { requestDevice?: unknown } }).bluetooth?.requestDevice === 'function'
+    typeof (navigator as unknown as { bluetooth?: { requestDevice?: unknown } }).bluetooth
+      ?.requestDevice === 'function'
   );
 }
 
@@ -182,13 +187,15 @@ async function readSingleNotification(
  * Connects to any real Bluetooth Low Energy smart band, heart-rate sensor, blood pressure
  * monitor, or pulse oximeter supporting standard Bluetooth SIG GATT profiles.
  */
-export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResult> {
+export async function connectAndReadSmartBand(options?: {
+  acceptAll?: boolean;
+}): Promise<SmartBandConnectionResult> {
   if (!isWebBluetoothSupported()) {
     return {
       ok: false,
       code: 'unsupported',
       error:
-        'Прямое подключение Bluetooth-браслета поддерживается в Chrome, Edge и Android Chrome по защищённому соединению. Введите показатели вручную или голосом.',
+        'Прямое Bluetooth-подключение работает в Chrome / Edge и Android-приложении. Здесь вы можете загрузить файл замеров с браслета (CSV/JSON) или ввести данные голосом.',
     };
   }
 
@@ -202,18 +209,29 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
 
   let server: BluetoothGattServerLike | null = null;
   try {
-    const device = await bt.requestDevice({
-      filters: [
-        { services: [GATT_HEART_RATE_SERVICE] },
-        { services: [GATT_BLOOD_PRESSURE_SERVICE] },
-        { services: [GATT_PULSE_OXIMETER_SERVICE] },
-      ],
-      optionalServices: [
-        GATT_HEART_RATE_SERVICE,
-        GATT_BLOOD_PRESSURE_SERVICE,
-        GATT_PULSE_OXIMETER_SERVICE,
-      ],
-    });
+    const requestOpts: Record<string, unknown> = options?.acceptAll
+      ? {
+          acceptAllDevices: true,
+          optionalServices: [
+            GATT_HEART_RATE_SERVICE,
+            GATT_BLOOD_PRESSURE_SERVICE,
+            GATT_PULSE_OXIMETER_SERVICE,
+          ],
+        }
+      : {
+          filters: [
+            { services: [GATT_HEART_RATE_SERVICE] },
+            { services: [GATT_BLOOD_PRESSURE_SERVICE] },
+            { services: [GATT_PULSE_OXIMETER_SERVICE] },
+          ],
+          optionalServices: [
+            GATT_HEART_RATE_SERVICE,
+            GATT_BLOOD_PRESSURE_SERVICE,
+            GATT_PULSE_OXIMETER_SERVICE,
+          ],
+        };
+
+    const device = await bt.requestDevice(requestOpts);
 
     if (!device.gatt) {
       return {
@@ -229,7 +247,6 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
       measuredAt: new Date().toISOString(),
     };
 
-    // 1. Heart Rate Service (0x180D)
     try {
       const hrSvc = await server.getPrimaryService(GATT_HEART_RATE_SERVICE);
       const hrChar = await hrSvc.getCharacteristic(GATT_HEART_RATE_MEASUREMENT);
@@ -239,10 +256,9 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
         if (bpm !== null) reading.pulse = bpm;
       }
     } catch {
-      // Service not present on this band
+      // Service not present
     }
 
-    // 2. Blood Pressure Service (0x1810)
     try {
       const bpSvc = await server.getPrimaryService(GATT_BLOOD_PRESSURE_SERVICE);
       const bpChar = await bpSvc.getCharacteristic(GATT_BLOOD_PRESSURE_MEASUREMENT);
@@ -256,10 +272,9 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
         }
       }
     } catch {
-      // Service not present on this device
+      // Service not present
     }
 
-    // 3. Pulse Oximeter Service (0x1822)
     try {
       const plxSvc = await server.getPrimaryService(GATT_PULSE_OXIMETER_SERVICE);
       const plxChar = await plxSvc
@@ -274,7 +289,7 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
         }
       }
     } catch {
-      // Service not present on this device
+      // Service not present
     }
 
     if (
@@ -285,15 +300,28 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
       return {
         ok: false,
         code: 'no_data',
-        error: `Браслет «${reading.deviceName}» подключился, но не передал измерение за отведённое время. Включите измерение пульса или SpO₂ на браслете и повторите.`,
+        error: `Браслет «${reading.deviceName}» подключился, но не передал измерение. Включите измерение пульса или SpO₂ на браслете и повторите.`,
       };
     }
 
     return { ok: true, reading };
   } catch (err) {
     const name = err instanceof Error ? err.name : '';
-    const msg = err instanceof Error ? err.message : '';
-    if (name === 'NotFoundError' || msg.toLowerCase().includes('cancel')) {
+    const msg = (err instanceof Error ? err.message : '').toLowerCase();
+    if (
+      name === 'SecurityError' ||
+      msg.includes('permissions policy') ||
+      msg.includes('disallowed') ||
+      msg.includes('globally disabled')
+    ) {
+      return {
+        ok: false,
+        code: 'blocked_by_policy',
+        error:
+          'Доступ к Bluetooth ограничен встроенным окном браузера. Откройте приложение напрямую в Chrome / Android APK или загрузите файл замеров с браслета (CSV / JSON).',
+      };
+    }
+    if (name === 'NotFoundError' || msg.includes('cancel')) {
       return {
         ok: false,
         code: 'cancelled',
@@ -303,7 +331,8 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
     return {
       ok: false,
       code: 'error',
-      error: 'Не удалось подключиться к браслету. Убедитесь, что Bluetooth включён и браслет рядом.',
+      error:
+        'Не удалось подключиться к браслету. Убедитесь, что Bluetooth включён, либо загрузите файл замеров (CSV / JSON) из приложения ваших часов.',
     };
   } finally {
     if (server?.connected) {
@@ -314,4 +343,112 @@ export async function connectAndReadSmartBand(): Promise<SmartBandConnectionResu
       }
     }
   }
+}
+
+function clampNum(v: unknown, min: number, max: number): number | undefined {
+  const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(',', '.').trim());
+  if (!Number.isFinite(n) || n < min || n > max) return undefined;
+  return Math.round(n);
+}
+
+function parseDateIso(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return new Date().toISOString();
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  return new Date().toISOString();
+}
+
+/**
+ * Pure parser for real exported vitals files (JSON or CSV) from smartwatches / fitness trackers
+ * (Mi Fitness, Zepp Life, Apple Health, Google Fit, Garmin, Omron, Aptechka).
+ */
+export function parseVitalsImportFile(
+  rawText: string,
+  sourceName = 'Файл часов/браслета',
+): SmartBandVitalsReading[] {
+  const text = (rawText || '').trim();
+  if (!text) return [];
+
+  // 1. JSON array or object with readings/records/data
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      const rows: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object'
+          ? (
+              (parsed as Record<string, unknown>).readings ||
+              (parsed as Record<string, unknown>).records ||
+              (parsed as Record<string, unknown>).data ||
+              [parsed]
+            ) as unknown[]
+          : [];
+
+      const out: SmartBandVitalsReading[] = [];
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const r = row as Record<string, unknown>;
+        const systolic = clampNum(r.systolic ?? r.sys ?? r.sbp ?? r.upper, 60, 260);
+        const diastolic = clampNum(r.diastolic ?? r.dia ?? r.dbp ?? r.lower, 35, 170);
+        const pulse = clampNum(r.pulse ?? r.hr ?? r.heartRate ?? r.heart_rate ?? r.bpm, 30, 230);
+        const spo2 = clampNum(r.spo2 ?? r.SpO2 ?? r.oxygen ?? r.saturation, 60, 100);
+        if (systolic === undefined && pulse === undefined && spo2 === undefined) continue;
+        out.push({
+          deviceName: String(r.deviceName ?? r.device ?? sourceName),
+          systolic,
+          diastolic: systolic !== undefined ? diastolic ?? 80 : undefined,
+          pulse,
+          spo2,
+          measuredAt: parseDateIso(r.measuredAt ?? r.date ?? r.time ?? r.timestamp ?? r.recorded_at),
+        });
+      }
+      return out.slice(0, 60);
+    } catch {
+      return [];
+    }
+  }
+
+  // 2. CSV (comma or semicolon separated)
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  const sep = lines[0].includes(';') ? ';' : ',';
+  const headers = lines[0].split(sep).map((h) => h.trim().toLowerCase().replace(/^"|"$/g, ''));
+
+  const findCol = (re: RegExp) => headers.findIndex((h) => re.test(h));
+  const colDate = findCol(/date|time|дата|время|timestamp/);
+  const colSys = findCol(/sys|sbp|верх|систол/);
+  const colDia = findCol(/dia|dbp|нижн|диастол/);
+  const colBp = findCol(/^(bp|blood.?pressure|давление)$/);
+  const colPulse = findCol(/pulse|hr|heart|bpm|пульс|чсс/);
+  const colSpo2 = findCol(/spo2|oxygen|sat|кислород/);
+
+  const out: SmartBandVitalsReading[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cells = lines[i].split(sep).map((c) => c.trim().replace(/^"|"$/g, ''));
+    let systolic = colSys >= 0 ? clampNum(cells[colSys], 60, 260) : undefined;
+    let diastolic = colDia >= 0 ? clampNum(cells[colDia], 35, 170) : undefined;
+
+    if (systolic === undefined && colBp >= 0 && cells[colBp]) {
+      const m = cells[colBp].match(/(\d{2,3})\s*[/\\-]\s*(\d{2,3})/);
+      if (m) {
+        systolic = clampNum(m[1], 60, 260);
+        diastolic = clampNum(m[2], 35, 170);
+      }
+    }
+
+    const pulse = colPulse >= 0 ? clampNum(cells[colPulse], 30, 230) : undefined;
+    const spo2 = colSpo2 >= 0 ? clampNum(cells[colSpo2], 60, 100) : undefined;
+
+    if (systolic === undefined && pulse === undefined && spo2 === undefined) continue;
+    out.push({
+      deviceName: sourceName,
+      systolic,
+      diastolic: systolic !== undefined ? diastolic ?? 80 : undefined,
+      pulse,
+      spo2,
+      measuredAt: colDate >= 0 ? parseDateIso(cells[colDate]) : new Date().toISOString(),
+    });
+  }
+  return out.slice(0, 60);
 }

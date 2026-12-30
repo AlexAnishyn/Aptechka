@@ -1,86 +1,99 @@
-import type {
-  AlarmSoundId,
-  MealRelation,
-  PillFormType,
-  VoiceEngine,
-  VoicePresetId,
-} from '../types/models';
-import { MEAL_LABELS } from './scheduleEngine';
+import { resolveApiUrl } from '../services/aiClient';
+import type { AlarmSoundId, PillFormType, VoiceEngine, VoicePresetId } from '../types/models';
 import { correctMedicalSpeech } from './speechMedicalCorrector';
-import { canReachBackend, resolveApiUrl } from '../services/aiClient';
-import { getCachedTtsClip, saveCachedTtsClip } from './ttsCache';
+
+export interface AlarmSoundOption {
+  id: AlarmSoundId;
+  name: string;
+  description: string;
+}
+
+export const ALARM_SOUND_OPTIONS: AlarmSoundOption[] = [
+  {
+    id: 'gentle_bell',
+    name: 'Мягкий колокольчик',
+    description: 'Спокойный перезвон — не пугает и хорошо слышен',
+  },
+  {
+    id: 'morning_chime',
+    name: 'Утренний перезвон',
+    description: 'Светлая восходящая мелодия из трёх чистых нот',
+  },
+  {
+    id: 'clear_pulse',
+    name: 'Чёткий сигнал',
+    description: 'Ритмичный двойной звонок — легко услышать из другой комнаты',
+  },
+  {
+    id: 'urgent_classic',
+    name: 'Классический будильник',
+    description: 'Яркий настойчивый сигнал для важных приёмов',
+  },
+  {
+    id: 'voice_only',
+    name: 'Только голос',
+    description: 'Без мелодии — сразу спокойное голосовое напоминание',
+  },
+];
 
 export interface VoicePresetMeta {
   id: VoicePresetId;
   name: string;
   gender: 'female' | 'male';
   tone: string;
-  geminiVoice: 'Kore' | 'Zephyr' | 'Aoede' | 'Puck' | 'Charon' | 'Fenrir';
-  offlinePitch: number;
-  offlineRateMultiplier: number;
-  preferredNameHints: string[];
+  /** Preferred device SpeechSynthesis pitch/rate tweak if offline */
+  fallbackPitch: number;
+  fallbackRateMul: number;
 }
 
 export const VOICE_PRESETS: VoicePresetMeta[] = [
   {
     id: 'kore_warm',
-    name: 'Анна',
+    name: 'Елена',
     gender: 'female',
-    tone: 'Тёплый, заботливый женский голос',
-    geminiVoice: 'Kore',
-    offlinePitch: 1.02,
-    offlineRateMultiplier: 0.94,
-    preferredNameHints: ['milena', 'irina', 'svetlana', 'google', 'female', 'alena'],
+    tone: 'Тёплый, заботливый, очень разборчивый голос',
+    fallbackPitch: 1.02,
+    fallbackRateMul: 0.96,
   },
   {
     id: 'zephyr_soft',
-    name: 'Елена',
+    name: 'София',
     gender: 'female',
-    tone: 'Мягкий, светлый женский голос',
-    geminiVoice: 'Zephyr',
-    offlinePitch: 1.12,
-    offlineRateMultiplier: 0.98,
-    preferredNameHints: ['katya', 'dariya', 'elena', 'tatyana', 'milena', 'female'],
+    tone: 'Мягкий, лёгкий, спокойный женский голос',
+    fallbackPitch: 1.12,
+    fallbackRateMul: 1.0,
   },
   {
     id: 'aoede_velvet',
     name: 'Мария',
     gender: 'female',
-    tone: 'Бархатный, выразительный женский голос',
-    geminiVoice: 'Aoede',
-    offlinePitch: 0.96,
-    offlineRateMultiplier: 0.95,
-    preferredNameHints: ['irina', 'svetlana', 'milena', 'alena', 'google', 'female'],
+    tone: 'Бархатный, выразительный и плавный голос',
+    fallbackPitch: 0.94,
+    fallbackRateMul: 0.92,
   },
   {
     id: 'puck_friendly',
-    name: 'Дмитрий',
+    name: 'Артём',
     gender: 'male',
-    tone: 'Бодрый, дружелюбный мужской голос',
-    geminiVoice: 'Puck',
-    offlinePitch: 0.92,
-    offlineRateMultiplier: 1.0,
-    preferredNameHints: ['dmitry', 'pavel', 'maxim', 'yuri', 'male', 'filipp'],
+    tone: 'Дружелюбный, живой и бодрый мужской голос',
+    fallbackPitch: 0.88,
+    fallbackRateMul: 1.02,
   },
   {
     id: 'charon_calm',
-    name: 'Сергей',
+    name: 'Дмитрий',
     gender: 'male',
-    tone: 'Спокойный, низкий мужской голос',
-    geminiVoice: 'Charon',
-    offlinePitch: 0.82,
-    offlineRateMultiplier: 0.9,
-    preferredNameHints: ['yuri', 'sergey', 'dmitry', 'pavel', 'male'],
+    tone: 'Глубокий, спокойный, уверенный мужской голос',
+    fallbackPitch: 0.78,
+    fallbackRateMul: 0.92,
   },
   {
     id: 'fenrir_doctor',
-    name: 'Виктор',
+    name: 'Сергей',
     gender: 'male',
-    tone: 'Чёткий дикторский голос (для лучшей слышимости)',
-    geminiVoice: 'Fenrir',
-    offlinePitch: 0.88,
-    offlineRateMultiplier: 0.92,
-    preferredNameHints: ['pavel', 'dmitry', 'yuri', 'google', 'male'],
+    tone: 'Чёткая дикторская дикция — идеально для пожилых',
+    fallbackPitch: 0.84,
+    fallbackRateMul: 0.88,
   },
 ];
 
@@ -88,108 +101,231 @@ export function getVoicePresetMeta(id?: VoicePresetId): VoicePresetMeta {
   return VOICE_PRESETS.find((v) => v.id === id) || VOICE_PRESETS[0];
 }
 
-export const PILL_FORM_LABELS: Record<PillFormType, string> = {
-  tablet_round: 'круглая таблетка',
-  tablet_oval: 'овальная таблетка',
-  capsule: 'капсула',
-  effervescent: 'шипучая таблетка',
-  drops: 'капли',
-  syrup: 'сироп',
-  spray: 'спрей',
-  ointment: 'мазь или крем',
-  inhaler: 'ингалятор',
-  sachet: 'пакетик порошка',
-  ampoule: 'ампула',
-  patch: 'лечебный пластырь',
-  herbs: 'травы или семена',
-  infusion: 'отвар или настой',
-  food_remedy: 'натуральное средство',
-};
+const COLOR_NAMES_RU: Array<{ hex: string; name: string }> = [
+  { hex: '#FFFFFF', name: 'белую' },
+  { hex: '#F5EFE2', name: 'кремовую' },
+  { hex: '#F5D76E', name: 'жёлтую' },
+  { hex: '#F0A85B', name: 'оранжевую' },
+  { hex: '#DE6B5D', name: 'красноватую' },
+  { hex: '#F2B8C6', name: 'розовую' },
+  { hex: '#7EB6E8', name: 'голубую' },
+  { hex: '#7AC49A', name: 'зелёную' },
+  { hex: '#B68B6B', name: 'коричневую' },
+];
 
-export const PILL_COLOR_NAMES: Record<string, string> = {
-  '#FFFFFF': 'белую',
-  '#F5EFE2': 'молочную',
-  '#F5D76E': 'жёлтую',
-  '#F0A85B': 'оранжевую',
-  '#F2B8C6': 'розовую',
-  '#DE6B5D': 'коралловую',
-  '#7EB6E8': 'голубую',
-  '#7AC9A7': 'мятную',
-  '#9D84B7': 'сиреневую',
-  '#B68B6B': 'коричневую',
-  '#5A9E7D': 'зелёную',
-  '#4B6E8C': 'синюю',
-};
+export function describeColorRu(hex: string): string {
+  const normalized = (hex || '#FFFFFF').toUpperCase();
+  const exact = COLOR_NAMES_RU.find((c) => c.hex === normalized);
+  return exact ? exact.name : '';
+}
 
+export function describeFormRu(form: PillFormType): string {
+  switch (form) {
+    case 'tablet_round':
+      return 'круглую таблетку';
+    case 'tablet_oval':
+      return 'овальную таблетку';
+    case 'capsule':
+      return 'капсулу';
+    case 'effervescent':
+      return 'шипучую таблетку';
+    case 'drops':
+      return 'капли';
+    case 'syrup':
+      return 'сироп';
+    case 'spray':
+      return 'спрей';
+    case 'ointment':
+      return 'мазь';
+    case 'inhaler':
+      return 'ингалятор';
+    case 'sachet':
+      return 'порошок из пакетика';
+    case 'ampoule':
+      return 'ампулу';
+    case 'patch':
+      return 'пластырь';
+    case 'herbs':
+      return 'травяной сбор';
+    case 'infusion':
+      return 'тёплый настой или чай';
+    case 'food_remedy':
+      return 'натуральное средство';
+    default:
+      return 'средство';
+  }
+}
+
+export function buildDoseVoiceAnnouncement(params: {
+  time: string;
+  doseText: string;
+  name: string;
+  colorPrimary: string;
+  formType: PillFormType;
+  mealRelation: string;
+}): string {
+  const colorWord = describeColorRu(params.colorPrimary);
+  const formWord = describeFormRu(params.formType);
+  const mealText =
+    params.mealRelation === 'before_meal'
+      ? 'до еды'
+      : params.mealRelation === 'with_meal'
+        ? 'во время еды'
+        : params.mealRelation === 'after_meal'
+          ? 'после еды'
+          : 'независимо от еды';
+
+  const visualDesc = [colorWord, formWord].filter(Boolean).join(' ');
+  return `Время приёма ${params.time}. Примите ${params.doseText} препарата ${params.name}. Это ${visualDesc}. Принимать ${mealText}.`;
+}
+
+// Persistent playback handles & shared AudioContext (unlocked synchronously on user click)
 let activeAudioEl: HTMLAudioElement | null = null;
 let activeAudioUrl: string | null = null;
+let activeBufferSource: AudioBufferSourceNode | null = null;
 let sharedAudioCtx: AudioContext | null = null;
-let activeAudioSource: AudioBufferSourceNode | null = null;
-let speechGenerationId = 0;
+let activeSafetyTimer: number | null = null;
+let activeOnEndCallback: (() => void) | null = null;
+let playbackGeneration = 0;
 
-function getSharedAudioContext(): AudioContext | null {
+// Client-side decoded/raw TTS cache (stores Uint8Array WAV bytes so repeat clicks are instant!)
+const clientTtsAudioCache = new Map<string, { bytes: ArrayBuffer; mimeType: string }>();
+const MAX_CLIENT_CACHE = 40;
+
+function ensureUnlockedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const AudioCtx =
+  const Ctx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-    sharedAudioCtx = new AudioCtx();
+  if (!Ctx) return null;
+  try {
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new Ctx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
   }
-  return sharedAudioCtx;
 }
 
 /**
- * MUST be called synchronously inside a user click/tap handler BEFORE any `await`.
- * Unlocks Web Audio API playback so audio returned seconds later from `/api/ai/tts`
- * is never blocked by browser autoplay policies.
+ * Plays a distinct Web Audio API alarm melody and returns a stop() cleanup function.
  */
-export function unlockAudioPlayback(): void {
-  try {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
+export function playAlarmSound(soundId: AlarmSoundId, previewOnce = false): () => void {
+  if (soundId === 'voice_only' || typeof window === 'undefined') {
+    return () => {};
+  }
+
+  const ctx = ensureUnlockedAudioContext();
+  if (!ctx) return () => {};
+
+  let stopped = false;
+  let repeatTimer: number | null = null;
+  const activeOscs: OscillatorNode[] = [];
+
+  const playNote = (
+    freq: number,
+    startOffset: number,
+    duration: number,
+    type: OscillatorType,
+    peakGain: number,
+  ) => {
+    if (stopped) return;
+    try {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, ctx.currentTime + startOffset + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + duration + 0.05);
+      activeOscs.push(osc);
+    } catch {
+      // ignore audio graph errors
+    }
+  };
+
+  const triggerPattern = () => {
+    if (stopped) return;
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
-    const silentBuffer = ctx.createBuffer(1, 1, 22050);
-    const src = ctx.createBufferSource();
-    src.buffer = silentBuffer;
-    src.connect(ctx.destination);
-    src.start(0);
-  } catch {
-    // ignore
-  }
-}
-
-function pickBestRussianVoice(
-  voices: SpeechSynthesisVoice[],
-  preset: VoicePresetMeta,
-): SpeechSynthesisVoice | null {
-  const ruVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ru'));
-  if (ruVoices.length === 0) return null;
-
-  const score = (v: SpeechSynthesisVoice): number => {
-    const n = `${v.name} ${v.voiceURI}`.toLowerCase();
-    let pts = 0;
-    if (n.includes('natural') || n.includes('neural') || n.includes('wavenet')) pts += 45;
-    if (n.includes('google')) pts += 25;
-    for (const hint of preset.preferredNameHints) {
-      if (n.includes(hint)) {
-        pts += 35;
+    switch (soundId) {
+      case 'morning_chime':
+        playNote(523.25, 0.0, 0.42, 'sine', 0.2);
+        playNote(659.25, 0.22, 0.45, 'sine', 0.22);
+        playNote(783.99, 0.46, 0.65, 'triangle', 0.2);
         break;
-      }
+      case 'clear_pulse':
+        playNote(740, 0.0, 0.2, 'triangle', 0.24);
+        playNote(880, 0.24, 0.22, 'triangle', 0.24);
+        playNote(740, 0.62, 0.2, 'triangle', 0.24);
+        playNote(880, 0.86, 0.26, 'triangle', 0.24);
+        break;
+      case 'urgent_classic':
+        playNote(880, 0.0, 0.14, 'square', 0.14);
+        playNote(880, 0.2, 0.14, 'square', 0.14);
+        playNote(1046.5, 0.42, 0.18, 'square', 0.15);
+        playNote(880, 0.72, 0.14, 'square', 0.14);
+        playNote(1046.5, 0.92, 0.22, 'square', 0.15);
+        break;
+      case 'gentle_bell':
+      default:
+        playNote(587.33, 0.0, 0.55, 'sine', 0.2);
+        playNote(880.0, 0.26, 0.75, 'sine', 0.16);
+        break;
     }
-    if (v.localService) pts += 8;
-    return pts;
   };
 
-  return ruVoices.sort((a, b) => score(b) - score(a))[0];
+  triggerPattern();
+  if (!previewOnce) {
+    repeatTimer = window.setInterval(triggerPattern, 2600);
+  }
+
+  return () => {
+    stopped = true;
+    if (repeatTimer !== null) {
+      window.clearInterval(repeatTimer);
+      repeatTimer = null;
+    }
+    for (const osc of activeOscs) {
+      try {
+        osc.stop();
+        osc.disconnect();
+      } catch {
+        // already stopped
+      }
+    }
+  };
 }
 
 export function stopSpeaking(): void {
-  speechGenerationId += 1;
+  playbackGeneration++;
+  if (activeSafetyTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(activeSafetyTimer);
+    activeSafetyTimer = null;
+  }
+  if (activeBufferSource) {
+    try {
+      activeBufferSource.onended = null;
+      activeBufferSource.stop();
+      activeBufferSource.disconnect();
+    } catch {
+      // ignore
+    }
+    activeBufferSource = null;
+  }
   if (activeAudioEl) {
     try {
+      activeAudioEl.onended = null;
+      activeAudioEl.onerror = null;
       activeAudioEl.pause();
       activeAudioEl.currentTime = 0;
     } catch {
@@ -205,15 +341,6 @@ export function stopSpeaking(): void {
     }
     activeAudioUrl = null;
   }
-  if (activeAudioSource) {
-    try {
-      activeAudioSource.onended = null;
-      activeAudioSource.stop();
-    } catch {
-      // ignore
-    }
-    activeAudioSource = null;
-  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -221,159 +348,62 @@ export function stopSpeaking(): void {
       // ignore
     }
   }
+  const cb = activeOnEndCallback;
+  activeOnEndCallback = null;
+  cb?.();
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return bytes;
+  return bytes.buffer;
 }
 
-async function playBase64Audio(
-  audioBase64: string,
-  mimeType: string,
-  speechRate: number,
-  genId: number,
-  onStart?: () => void,
-  onEnd?: () => void,
-): Promise<boolean> {
-  if (genId !== speechGenerationId) return false;
-  const bytes = base64ToUint8Array(audioBase64);
-  const rate = Math.min(1.3, Math.max(0.8, speechRate));
+function pickBestRussianDeviceVoice(gender: 'female' | 'male'): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  const ruVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ru'));
+  if (ruVoices.length === 0) return null;
 
-  // Primary: Pre-unlocked shared AudioContext (immune to autoplay gesture expiration after async fetch)
-  try {
-    const ctx = getSharedAudioContext();
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
-      }
-      if (genId !== speechGenerationId) return false;
-      const decoded = await ctx.decodeAudioData(bytes.slice().buffer);
-      if (genId !== speechGenerationId) return false;
-      const source = ctx.createBufferSource();
-      source.buffer = decoded;
-      source.playbackRate.value = rate;
-      source.connect(ctx.destination);
-      activeAudioSource = source;
-      source.onended = () => {
-        if (activeAudioSource === source) activeAudioSource = null;
-        onEnd?.();
-      };
-      source.start(0);
-      onStart?.();
-      return true;
-    }
-  } catch {
-    // Fall through to HTMLAudioElement
-  }
+  const naturalPreferred = ruVoices.filter((v) =>
+    /google|milena|irina|pavel|yuri|katya|microsoft|natural|online|enhanced|premium|siri/i.test(
+      v.name,
+    ),
+  );
+  const pool = naturalPreferred.length > 0 ? naturalPreferred : ruVoices;
 
-  // Fallback: Blob URL via HTMLAudioElement
-  try {
-    if (genId !== speechGenerationId) return false;
-    const blob = new Blob([bytes.slice().buffer], { type: mimeType || 'audio/wav' });
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    audio.preload = 'auto';
-    audio.volume = 1.0;
-    audio.playbackRate = rate;
-    activeAudioEl = audio;
-    activeAudioUrl = url;
+  const genderHint =
+    gender === 'male'
+      ? /pavel|yuri|dmitry|dmitri|maxim|aleksandr|sergey|artem|male|муж/i
+      : /milena|irina|katya|elena|svetlana|dariya|tatyana|female|жен|google русский/i;
 
-    audio.onended = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        activeAudioUrl = null;
-      }
-      if (activeAudioEl === audio) activeAudioEl = null;
-      onEnd?.();
-    };
-    audio.onerror = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        activeAudioUrl = null;
-      }
-      onEnd?.();
-    };
-
-    await audio.play();
-    onStart?.();
-    return true;
-  } catch {
-    onEnd?.();
-    return false;
-  }
+  return pool.find((v) => genderHint.test(v.name)) || pool[0];
 }
 
-export function speakRussianDevice(
-  text: string,
-  voicePreset?: VoicePresetId,
-  speechRate = 1.0,
-  onStart?: () => void,
-  onEnd?: () => void,
-): boolean {
+function waitForVoices(timeoutMs = 350): Promise<void> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    onEnd?.();
-    return false;
+    return Promise.resolve();
   }
-  try {
-    const preset = getVoicePresetMeta(voicePreset);
-    const synth = window.speechSynthesis;
-    if (synth.speaking || synth.pending) {
-      synth.cancel();
-    }
-
-    const doSpeak = (voices: SpeechSynthesisVoice[]) => {
-      try {
-        synth.resume();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = 'ru-RU';
-        utterance.volume = 1.0;
-        utterance.rate = Math.min(1.4, Math.max(0.65, speechRate * preset.offlineRateMultiplier));
-        utterance.pitch = preset.offlinePitch;
-        const best = pickBestRussianVoice(voices, preset);
-        if (best) utterance.voice = best;
-        let finished = false;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          onEnd?.();
-        };
-        utterance.onstart = () => onStart?.();
-        utterance.onend = finish;
-        utterance.onerror = finish;
-        synth.speak(utterance);
-        onStart?.();
-      } catch {
-        onEnd?.();
-      }
+  if (window.speechSynthesis.getVoices().length > 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(t);
+      resolve();
     };
-
-    const existingVoices = synth.getVoices();
-    if (existingVoices.length > 0) {
-      doSpeak(existingVoices);
-    } else {
-      let spoken = false;
-      const runOnce = () => {
-        if (spoken) return;
-        spoken = true;
-        doSpeak(synth.getVoices());
-      };
-      synth.addEventListener?.('voiceschanged', runOnce, { once: true });
-      window.setTimeout(runOnce, 250);
-    }
-    return true;
-  } catch {
-    onEnd?.();
-    return false;
-  }
+    const t = window.setTimeout(done, timeoutMs);
+    window.speechSynthesis.addEventListener('voiceschanged', done, { once: true });
+  });
 }
 
-export interface SpeakRussianOptions {
+export interface SpeakOptions {
   engine?: VoiceEngine;
   voicePreset?: VoicePresetId;
   speechRate?: number;
@@ -381,563 +411,524 @@ export interface SpeakRussianOptions {
   demoMode?: boolean;
   onStart?: () => void;
   onEnd?: () => void;
+  onError?: (msg: string) => void;
 }
 
 /**
- * Multi-voice Natural Russian speech readout with synchronous AudioContext unlock & local IndexedDB cache:
- * 1) Synchronously unlocks sharedAudioCtx inside click gesture before any await.
- * 2) Checks local IndexedDB cache first -> instant natural voice even 100% offline.
- * 3) When online & ai_natural selected -> synthesizes via /api/ai/tts, caches WAV in IndexedDB, plays via AudioContext.
- * 4) Automatic fallback to Russian device speech synthesis if offline & uncached.
+ * Fallback playback via device's built-in SpeechSynthesis engine (works 100% offline).
+ * Handles Chrome's cancel/pause bug and always fires onEnd cleanly via a safety timer.
  */
-export async function speakRussian(
-  text: string,
-  options?: SpeakRussianOptions,
-): Promise<boolean> {
-  // CRITICAL: unlock audio synchronously on the user-click call stack BEFORE any `await`!
-  unlockAudioPlayback();
-  stopSpeaking();
-  const genId = speechGenerationId;
-
-  const cleanedText = text.trim();
-  if (!cleanedText) {
-    options?.onEnd?.();
-    return false;
+export async function speakRussianDevice(text: string, options: SpeakOptions = {}): Promise<void> {
+  const gen = ++playbackGeneration;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    options.onEnd?.();
+    return;
   }
 
-  const engine = options?.engine ?? 'ai_natural';
-  const voicePreset = options?.voicePreset ?? 'kore_warm';
-  const speechRate = options?.speechRate ?? 0.98;
+  await waitForVoices(350);
+  if (gen !== playbackGeneration) return;
 
-  if (engine === 'ai_natural') {
-    // 1. Check local IndexedDB cache first (instant, works offline!)
+  return new Promise((resolve) => {
     try {
-      const cached = await getCachedTtsClip(cleanedText, voicePreset, speechRate);
-      if (genId !== speechGenerationId) return false;
-      if (cached?.audioBase64) {
-        const ok = await playBase64Audio(
-          cached.audioBase64,
-          cached.mimeType,
-          speechRate,
-          genId,
-          options?.onStart,
-          options?.onEnd,
-        );
-        if (ok) return true;
+      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // ignore
+      }
+
+      const preset = getVoicePresetMeta(options.voicePreset);
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'ru-RU';
+      const baseRate = options.speechRate ?? 0.95;
+      utterance.rate = Math.min(1.4, Math.max(0.7, baseRate * preset.fallbackRateMul));
+      utterance.pitch = preset.fallbackPitch;
+
+      const ruVoice = pickBestRussianDeviceVoice(preset.gender);
+      if (ruVoice) utterance.voice = ruVoice;
+
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (activeSafetyTimer !== null) {
+          window.clearTimeout(activeSafetyTimer);
+          activeSafetyTimer = null;
+        }
+        activeOnEndCallback = null;
+        options.onEnd?.();
+        resolve();
+      };
+
+      activeOnEndCallback = () => {
+        finished = true;
+        resolve();
+      };
+
+      utterance.onstart = () => {
+        if (gen !== playbackGeneration) return;
+        options.onStart?.();
+      };
+      utterance.onend = finish;
+      utterance.onerror = finish;
+
+      // Safety timer: some browsers (especially headless / Linux Chromium without TTS daemon)
+      // never fire onstart/onend for SpeechSynthesisUtterance — guarantee clean recovery!
+      const estimatedMs = Math.max(3000, Math.min(24_000, text.length * 110));
+      activeSafetyTimer = window.setTimeout(finish, estimatedMs);
+
+      // Small delay after cancel() avoids Chrome's well-known silent-drop race condition
+      window.setTimeout(() => {
+        if (gen !== playbackGeneration || finished) return;
+        try {
+          options.onStart?.();
+          window.speechSynthesis.speak(utterance);
+          window.speechSynthesis.resume();
+        } catch {
+          finish();
+        }
+      }, 45);
+    } catch {
+      options.onEnd?.();
+      resolve();
+    }
+  });
+}
+
+async function playAudioBufferOrElement(
+  bytes: ArrayBuffer,
+  mimeType: string,
+  gen: number,
+  options: SpeakOptions,
+): Promise<boolean> {
+  // 1. Prefer Web Audio API on the synchronously unlocked AudioContext (bypasses async autoplay blocks!)
+  const ctx = ensureUnlockedAudioContext();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      // Clone buffer because decodeAudioData detaches the passed ArrayBuffer
+      const cloned = bytes.slice(0);
+      const audioBuffer = await ctx.decodeAudioData(cloned);
+      if (gen !== playbackGeneration) return true;
+
+      return await new Promise<boolean>((resolve) => {
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        activeBufferSource = source;
+
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          if (activeSafetyTimer !== null) {
+            window.clearTimeout(activeSafetyTimer);
+            activeSafetyTimer = null;
+          }
+          if (activeBufferSource === source) activeBufferSource = null;
+          activeOnEndCallback = null;
+          options.onEnd?.();
+          resolve(true);
+        };
+
+        activeOnEndCallback = () => {
+          finished = true;
+          resolve(true);
+        };
+
+        source.onended = finish;
+        const maxDurationMs = Math.max(2500, Math.ceil(audioBuffer.duration * 1000) + 1200);
+        activeSafetyTimer = window.setTimeout(finish, maxDurationMs);
+
+        options.onStart?.();
+        source.start(0);
+      });
+    } catch {
+      // Fall through to HTMLAudioElement
+    }
+  }
+
+  // 2. Fallback: HTMLAudioElement
+  if (gen !== playbackGeneration) return true;
+  const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+  const blobUrl = URL.createObjectURL(blob);
+  activeAudioUrl = blobUrl;
+
+  return new Promise<boolean>((resolve) => {
+    const audio = new Audio(blobUrl);
+    activeAudioEl = audio;
+    let finished = false;
+
+    const cleanup = (ok: boolean) => {
+      if (finished) return;
+      finished = true;
+      if (activeSafetyTimer !== null) {
+        window.clearTimeout(activeSafetyTimer);
+        activeSafetyTimer = null;
+      }
+      if (activeAudioEl === audio) activeAudioEl = null;
+      if (activeAudioUrl === blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        activeAudioUrl = null;
+      }
+      activeOnEndCallback = null;
+      if (ok) options.onEnd?.();
+      resolve(ok);
+    };
+
+    activeOnEndCallback = () => {
+      finished = true;
+      resolve(true);
+    };
+
+    audio.onended = () => cleanup(true);
+    audio.onerror = () => cleanup(false);
+
+    activeSafetyTimer = window.setTimeout(() => cleanup(true), 25_000);
+
+    audio
+      .play()
+      .then(() => {
+        if (gen !== playbackGeneration) {
+          cleanup(true);
+          return;
+        }
+        options.onStart?.();
+      })
+      .catch(() => {
+        cleanup(false);
+      });
+  });
+}
+
+/**
+ * Natural Russian speech synthesis via server TTS with instant AudioContext playback,
+ * fast timeout (5.5s), and seamless fallback to offline device SpeechSynthesis.
+ */
+export async function speakRussian(text: string, options: SpeakOptions = {}): Promise<void> {
+  const cleanText = text.trim();
+  if (!cleanText) {
+    options.onEnd?.();
+    return;
+  }
+
+  stopSpeaking();
+  const gen = ++playbackGeneration;
+
+  // Synchronously unlock AudioContext inside the user's click gesture BEFORE any await!
+  ensureUnlockedAudioContext();
+
+  const engine = options.engine || 'ai_natural';
+  const preset = options.voicePreset || 'kore_warm';
+  const rate = options.speechRate ?? 0.95;
+
+  if (engine === 'device_offline' || options.demoMode) {
+    await speakRussianDevice(cleanText, options);
+    return;
+  }
+
+  const cacheKey = `${preset}|${Math.round(rate * 10)}|${cleanText.slice(0, 600)}`;
+  let audioData = clientTtsAudioCache.get(cacheKey);
+
+  if (!audioData) {
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 5500);
+      const res = await fetch(resolveApiUrl('/api/ai/tts', options.apiBaseUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleanText.slice(0, 700),
+          voicePreset: preset,
+          speechRate: rate,
+        }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+
+      if (gen !== playbackGeneration) return;
+
+      if (res.ok) {
+        const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+        if (data.audioBase64) {
+          const bytes = base64ToArrayBuffer(data.audioBase64);
+          audioData = { bytes, mimeType: data.mimeType || 'audio/wav' };
+          if (clientTtsAudioCache.size >= MAX_CLIENT_CACHE) {
+            const oldest = clientTtsAudioCache.keys().next().value;
+            if (oldest) clientTtsAudioCache.delete(oldest);
+          }
+          clientTtsAudioCache.set(cacheKey, audioData);
+        }
       }
     } catch {
-      // continue to live synthesis
-    }
-
-    // 2. Synthesize online via /api/ai/tts with timeout and save into IndexedDB cache
-    if (canReachBackend(options?.apiBaseUrl)) {
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 14000);
-      try {
-        const res = await fetch(resolveApiUrl('/api/ai/tts', options?.apiBaseUrl), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: cleanedText, voicePreset, speechRate }),
-          signal: controller.signal,
-        });
-        window.clearTimeout(timeoutId);
-        if (genId !== speechGenerationId) return false;
-        if (res.ok) {
-          const data = await res.json();
-          if (data.audioBase64) {
-            const mimeType = data.mimeType || 'audio/wav';
-            saveCachedTtsClip(cleanedText, voicePreset, speechRate, data.audioBase64, mimeType).catch(
-              () => {},
-            );
-            const played = await playBase64Audio(
-              data.audioBase64,
-              mimeType,
-              speechRate,
-              genId,
-              options?.onStart,
-              options?.onEnd,
-            );
-            if (played) return true;
-          }
-        }
-      } catch {
-        window.clearTimeout(timeoutId);
-        // fall through seamlessly to device offline TTS
-      }
+      // Timed out or offline -> seamless device fallback below
     }
   }
 
-  if (genId !== speechGenerationId) return false;
-  return speakRussianDevice(cleanedText, voicePreset, speechRate, options?.onStart, options?.onEnd);
-}
+  if (gen !== playbackGeneration) return;
 
-export function buildDoseVoiceAnnouncement(params: {
-  time: string;
-  doseText: string;
-  name: string;
-  colorPrimary: string;
-  formType: PillFormType;
-  mealRelation: MealRelation;
-}): string {
-  const colorName = PILL_COLOR_NAMES[params.colorPrimary.toUpperCase()] || '';
-  const formName = PILL_FORM_LABELS[params.formType] || 'препарат';
-  const mealText = MEAL_LABELS[params.mealRelation].toLowerCase();
-  const shapePhrase = colorName ? `${colorName} ${formName}` : formName;
-  return `В ${params.time} нужно принять: ${params.doseText}, ${shapePhrase}, препарат ${params.name}. ${mealText}.`;
-}
-
-export interface AlarmSoundOption {
-  id: AlarmSoundId;
-  name: string;
-  description: string;
-}
-
-export const ALARM_SOUND_OPTIONS: AlarmSoundOption[] = [
-  {
-    id: 'gentle_bell',
-    name: 'Мягкий колокольчик',
-    description: 'Спокойный нарастающий перезвон, не пугает при срабатывании',
-  },
-  {
-    id: 'morning_chime',
-    name: 'Утренний аккорд',
-    description: 'Светлая мелодия из четырёх нот с тёплым тембром',
-  },
-  {
-    id: 'clear_pulse',
-    name: 'Чёткий сигнал',
-    description: 'Отчётливые двойные импульсы — хорошо слышно из другой комнаты',
-  },
-  {
-    id: 'urgent_classic',
-    name: 'Настойчивый будильник',
-    description: 'Классический ритмичный будильник для важных лекарств',
-  },
-  {
-    id: 'voice_only',
-    name: 'Только голос без мелодии',
-    description: 'Без сигнала — только голосовое объявление препарата',
-  },
-];
-
-export function playAlarmSound(soundId: AlarmSoundId = 'gentle_bell', onceOnly = false): () => void {
-  if (typeof window === 'undefined' || soundId === 'voice_only') return () => {};
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return () => {};
-
-  let stopped = false;
-  let timerId: number | null = null;
-  const ctx = new AudioCtx();
-  if (ctx.state === 'suspended') {
-    ctx.resume().catch(() => {});
+  if (audioData) {
+    const played = await playAudioBufferOrElement(audioData.bytes, audioData.mimeType, gen, options);
+    if (played) return;
   }
 
-  const patterns: Record<
-    Exclude<AlarmSoundId, 'voice_only'>,
-    {
-      notes: number[];
-      stepSec: number;
-      durSec: number;
-      wave: OscillatorType;
-      repeatMs: number;
-      baseGain: number;
-    }
-  > = {
-    gentle_bell: {
-      notes: [523.25, 659.25, 783.99],
-      stepSec: 0.22,
-      durSec: 0.5,
-      wave: 'sine',
-      repeatMs: 2600,
-      baseGain: 0.1,
-    },
-    morning_chime: {
-      notes: [440, 554.37, 659.25, 880],
-      stepSec: 0.18,
-      durSec: 0.55,
-      wave: 'triangle',
-      repeatMs: 2800,
-      baseGain: 0.11,
-    },
-    clear_pulse: {
-      notes: [880, 880, 1046.5],
-      stepSec: 0.16,
-      durSec: 0.24,
-      wave: 'triangle',
-      repeatMs: 1900,
-      baseGain: 0.14,
-    },
-    urgent_classic: {
-      notes: [987.77, 1318.5, 987.77, 1318.5],
-      stepSec: 0.13,
-      durSec: 0.18,
-      wave: 'square',
-      repeatMs: 1500,
-      baseGain: 0.08,
-    },
-  };
-
-  const cfg = patterns[soundId] || patterns.gentle_bell;
-
-  const playCycle = (gainLevel: number) => {
-    if (stopped) return;
-    const now = ctx.currentTime;
-    cfg.notes.forEach((freq, idx) => {
-      const startAt = now + idx * cfg.stepSec;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = cfg.wave;
-      osc.frequency.setValueAtTime(freq, startAt);
-      gain.gain.setValueAtTime(0.001, startAt);
-      gain.gain.exponentialRampToValueAtTime(gainLevel, startAt + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, startAt + cfg.durSec);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(startAt);
-      osc.stop(startAt + cfg.durSec + 0.05);
-    });
-  };
-
-  let step = 0;
-  playCycle(cfg.baseGain);
-
-  if (onceOnly) {
-    const closeAfter = Math.round((cfg.notes.length * cfg.stepSec + cfg.durSec + 0.25) * 1000);
-    timerId = window.setTimeout(() => {
-      if (!stopped) {
-        stopped = true;
-        ctx.close().catch(() => {});
-      }
-    }, closeAfter);
-  } else {
-    timerId = window.setInterval(() => {
-      step += 1;
-      const level = Math.min(cfg.baseGain * 2.4, cfg.baseGain + step * 0.03);
-      playCycle(level);
-    }, cfg.repeatMs);
-  }
-
-  return () => {
-    stopped = true;
-    if (timerId !== null) {
-      window.clearInterval(timerId);
-      window.clearTimeout(timerId);
-    }
-    ctx.close().catch(() => {});
-  };
-}
-
-export function playGentleAlarmChime(): () => void {
-  return playAlarmSound('gentle_bell', false);
-}
-
-interface SpeechRecognitionEventLike {
-  results: {
-    [index: number]: {
-      [index: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error?: string;
+  if (gen !== playbackGeneration) return;
+  await speakRussianDevice(cleanText, options);
 }
 
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
   maxAlternatives: number;
+  continuous?: boolean;
   start: () => void;
   stop: () => void;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e: SpeechRecognitionErrorEventLike) => void) | null;
+  onresult: ((ev: {
+    results: ArrayLike<
+      ArrayLike<{ transcript: string }> & { isFinal?: boolean }
+    >;
+  }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
 }
 
 export function isSpeechRecognitionSupported(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = window as unknown as Record<string, unknown>;
-  const hasMediaRec =
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  const hasWebSpeech = Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
+  const hasRecorder =
     typeof navigator !== 'undefined' &&
-    typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined';
-  return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition || hasMediaRec);
+  return hasWebSpeech || hasRecorder;
 }
 
-/**
- * Dual-mode Russian Speech-to-Text with guaranteed microphone permission prompt:
- * 1) Calls navigator.mediaDevices.getUserMedia({ audio: true }) FIRST so the browser
- *    always prompts for microphone access cleanly (and reports clear error if denied).
- * 2) Uses Web Speech API when available; automatically falls back to MediaRecorder +
- *    /api/ai/transcribe when Web Speech is unavailable or returns network/service errors.
- */
-export function startRussianVoiceInput(
-  onTranscript: (text: string) => void,
-  onEnd: () => void,
-  options?: {
-    extraVocab?: string[];
-    apiBaseUrl?: string;
-    demoMode?: boolean;
-    onError?: (message: string) => void;
-  },
-): (() => void) | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as Record<string, new () => SpeechRecognitionLike>;
-  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-  const hasGetUserMedia = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function';
-  const hasMediaRecorder = typeof MediaRecorder !== 'undefined';
+export interface VoiceInputOptions {
+  /** Extra words (e.g., current pharmacy medications) to snap noisy Russian speech onto */
+  extraVocab?: string[];
+  apiBaseUrl?: string;
+  demoMode?: boolean;
+  /** Called with live interim words as the user speaks */
+  onInterim?: (text: string) => void;
+  /** Optional error callback for clear Russian user feedback */
+  onError?: (message: string) => void;
+}
 
-  if (!Ctor && !(hasGetUserMedia && hasMediaRecorder)) {
-    options?.onError?.('Голосовой ввод не поддерживается этим браузером.');
-    onEnd();
-    return null;
-  }
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Audio read error'));
+    reader.readAsDataURL(blob);
+  });
+}
 
+function startRecorderFallback(
+  onResult: (transcript: string) => void,
+  onEnd?: () => void,
+  options: VoiceInputOptions = {},
+): () => void {
   let stopped = false;
-  let finished = false;
-  let activeRec: SpeechRecognitionLike | null = null;
-  let activeRecorder: MediaRecorder | null = null;
-  let activeStream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
+  let stream: MediaStream | null = null;
   let autoStopTimer: number | null = null;
 
-  const finishOnce = () => {
-    if (finished) return;
-    finished = true;
+  const cleanup = () => {
     if (autoStopTimer !== null) {
       window.clearTimeout(autoStopTimer);
       autoStopTimer = null;
     }
-    activeStream?.getTracks().forEach((t) => t.stop());
-    activeStream = null;
-    onEnd();
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = null;
+    }
   };
 
-  const startMediaRecorderFlow = (stream: MediaStream) => {
-    if (stopped) {
-      stream.getTracks().forEach((t) => t.stop());
-      finishOnce();
-      return;
-    }
-    if (!hasMediaRecorder || !canReachBackend(options?.apiBaseUrl)) {
-      stream.getTracks().forEach((t) => t.stop());
-      options?.onError?.('Не удалось запустить распознавание речи в этом браузере.');
-      finishOnce();
-      return;
-    }
-
-    activeStream = stream;
-    const chunks: Blob[] = [];
-    try {
-      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm')
-          ? 'audio/webm'
-          : '';
-      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
-      activeRecorder = recorder;
+  navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .then((mediaStream) => {
+      if (stopped) {
+        mediaStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      stream = mediaStream;
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+      recorder = mimeType ? new MediaRecorder(mediaStream, { mimeType }) : new MediaRecorder(mediaStream);
+      const chunks: Blob[] = [];
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
 
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
+      recorder.onstop = async () => {
+        cleanup();
         if (chunks.length === 0) {
-          finishOnce();
+          onEnd?.();
           return;
         }
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-          try {
-            const dataUrl = String(reader.result || '');
-            const base64 = dataUrl.split(',')[1] || '';
-            if (!base64) {
-              finishOnce();
-              return;
-            }
-            const res = await fetch(resolveApiUrl('/api/ai/transcribe', options?.apiBaseUrl), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                audioBase64: base64,
-                mimeType: blob.type || 'audio/webm',
-              }),
-            });
-            if (res.ok) {
-              const json = await res.json();
-              if (json.text && String(json.text).trim()) {
-                onTranscript(correctMedicalSpeech(String(json.text).trim(), options?.extraVocab));
-              } else {
-                options?.onError?.('Речь не распознана — попробуйте говорить чуть ближе к микрофону.');
-              }
+        try {
+          const audioBlob = new Blob(chunks, { type: recorder?.mimeType || 'audio/webm' });
+          const audioBase64 = await blobToBase64(audioBlob);
+          const res = await fetch(resolveApiUrl('/api/ai/transcribe', options.apiBaseUrl), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64,
+              mimeType: audioBlob.type || 'audio/webm',
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { text?: string };
+            const raw = (data.text || '').trim();
+            if (raw) {
+              const corrected = correctMedicalSpeech(raw, options.extraVocab || []);
+              onResult(corrected);
             } else {
-              options?.onError?.('Не удалось расшифровать запись. Попробуйте ещё раз.');
+              options.onError?.('Речь не распознана. Попробуйте говорить чуть громче и ближе к микрофону.');
             }
-          } catch {
-            options?.onError?.('Ошибка связи при распознавании речи.');
-          } finally {
-            finishOnce();
+          } else {
+            options.onError?.('Голосовой ввод недоступен без браузерного распознавания или интернета.');
           }
-        };
-        reader.readAsDataURL(blob);
+        } catch {
+          options.onError?.('Не удалось распознать запись голоса.');
+        } finally {
+          onEnd?.();
+        }
       };
 
       recorder.start();
       autoStopTimer = window.setTimeout(() => {
-        if (recorder.state === 'recording') {
+        if (recorder && recorder.state === 'recording') {
           recorder.stop();
         }
       }, 6500);
-    } catch {
-      stream.getTracks().forEach((t) => t.stop());
-      options?.onError?.('Не удалось начать запись с микрофона.');
-      finishOnce();
-    }
-  };
-
-  const startSpeechRecognitionFlow = () => {
-    if (stopped || !Ctor) {
-      finishOnce();
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      activeRec = rec;
-      rec.lang = 'ru-RU';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      let gotResult = false;
-      let fellBack = false;
-
-      rec.onresult = (event) => {
-        const raw = event.results?.[0]?.[0]?.transcript;
-        if (raw) {
-          gotResult = true;
-          onTranscript(correctMedicalSpeech(raw, options?.extraVocab));
-        }
-      };
-
-      rec.onerror = (ev) => {
-        const errCode = ev?.error || '';
-        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-          if (hasGetUserMedia && hasMediaRecorder && canReachBackend(options?.apiBaseUrl) && errCode === 'service-not-allowed') {
-            fellBack = true;
-            navigator.mediaDevices
-              .getUserMedia({ audio: true })
-              .then((s) => startMediaRecorderFlow(s))
-              .catch(() => {
-                options?.onError?.('Разрешите доступ к микрофону в браузере и повторите попытку.');
-                finishOnce();
-              });
-            return;
-          }
-          options?.onError?.('Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.');
-          finishOnce();
-          return;
-        }
-        if ((errCode === 'network' || errCode === 'language-not-supported') && hasGetUserMedia && hasMediaRecorder && canReachBackend(options?.apiBaseUrl)) {
-          fellBack = true;
-          navigator.mediaDevices
-            .getUserMedia({ audio: true })
-            .then((s) => startMediaRecorderFlow(s))
-            .catch(() => {
-              options?.onError?.('Не удалось подключить микрофон.');
-              finishOnce();
-            });
-          return;
-        }
-        if (errCode === 'no-speech') {
-          options?.onError?.('Микрофон не услышал речь. Скажите громче после нажатия.');
-        } else if (errCode === 'audio-capture') {
-          options?.onError?.('Микрофон не найден на этом устройстве.');
-        }
-        finishOnce();
-      };
-
-      rec.onend = () => {
-        if (!fellBack) {
-          if (!gotResult && !stopped) {
-            // Normal end without error or speech
-          }
-          finishOnce();
-        }
-      };
-
-      rec.start();
-    } catch {
-      if (hasGetUserMedia && hasMediaRecorder && canReachBackend(options?.apiBaseUrl)) {
-        navigator.mediaDevices
-          .getUserMedia({ audio: true })
-          .then((s) => startMediaRecorderFlow(s))
-          .catch(() => {
-            options?.onError?.('Разрешите доступ к микрофону и попробуйте снова.');
-            finishOnce();
-          });
-      } else {
-        options?.onError?.('Не удалось запустить голосовой ввод.');
-        finishOnce();
-      }
-    }
-  };
-
-  // Step 1: Explicitly request microphone permission via getUserMedia so the browser prompt ALWAYS appears
-  if (hasGetUserMedia) {
-    navigator.mediaDevices
-      .getUserMedia({ audio: true })
-      .then((stream) => {
-        if (stopped) {
-          stream.getTracks().forEach((t) => t.stop());
-          finishOnce();
-          return;
-        }
-        if (Ctor) {
-          // Permission is now granted; release probe stream so Web Speech API can claim the mic cleanly
-          stream.getTracks().forEach((t) => t.stop());
-          startSpeechRecognitionFlow();
-        } else {
-          startMediaRecorderFlow(stream);
-        }
-      })
-      .catch((err) => {
-        const errName = err instanceof Error ? err.name : '';
-        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-          options?.onError?.('Доступ к микрофону запрещён. Нажмите на значок замка в адресной строке и разрешите микрофон.');
-        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-          options?.onError?.('На устройстве не обнаружен микрофон.');
-        } else {
-          options?.onError?.('Не удалось получить доступ к микрофону.');
-        }
-        finishOnce();
-      });
-  } else if (Ctor) {
-    startSpeechRecognitionFlow();
-  }
+    })
+    .catch(() => {
+      cleanup();
+      options.onError?.('Нет доступа к микрофону. Разрешите доступ к микрофону в настройках браузера.');
+      onEnd?.();
+    });
 
   return () => {
     stopped = true;
-    if (autoStopTimer !== null) {
-      window.clearTimeout(autoStopTimer);
-      autoStopTimer = null;
+    if (recorder && recorder.state === 'recording') {
+      recorder.stop();
+    } else {
+      cleanup();
+      onEnd?.();
     }
-    if (activeRec) {
+  };
+}
+
+export function startRussianVoiceInput(
+  onResult: (transcript: string) => void,
+  onEnd?: () => void,
+  options: VoiceInputOptions = {},
+): (() => void) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+
+  if (!Ctor) {
+    if (typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined') {
+      return startRecorderFallback(onResult, onEnd, options);
+    }
+    options.onError?.('Голосовой ввод не поддерживается этим браузером.');
+    return null;
+  }
+
+  const rec = new Ctor();
+  rec.lang = 'ru-RU';
+  rec.interimResults = true;
+  rec.maxAlternatives = 3;
+
+  let delivered = false;
+  let lastInterim = '';
+
+  rec.onresult = (ev) => {
+    if (delivered) return;
+    const len = ev.results?.length || 0;
+    if (len === 0) return;
+
+    let finalParts: string[] = [];
+    let interimParts: string[] = [];
+    let hasFinal = false;
+
+    for (let i = 0; i < len; i++) {
+      const result = ev.results[i];
+      const best = result?.[0]?.transcript?.trim() || '';
+      if (!best) continue;
+      if (result.isFinal) {
+        hasFinal = true;
+        finalParts.push(best);
+      } else {
+        interimParts.push(best);
+      }
+    }
+
+    const liveText = [...finalParts, ...interimParts].join(' ').trim();
+    if (liveText) {
+      lastInterim = liveText;
+      options.onInterim?.(liveText);
+    }
+
+    if (hasFinal && finalParts.length > 0) {
+      delivered = true;
+      const raw = finalParts.join(' ').trim();
+      const corrected = correctMedicalSpeech(raw, options.extraVocab || []);
+      onResult(corrected);
       try {
-        activeRec.stop();
+        rec.stop();
       } catch {
         // ignore
       }
-      activeRec = null;
     }
-    if (activeRecorder && activeRecorder.state === 'recording') {
-      try {
-        activeRecorder.stop();
-      } catch {
-        // ignore
-      }
-      return; // let onstop finalize transcription
+  };
+
+  rec.onerror = (ev) => {
+    if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+      options.onError?.('Нет доступа к микрофону. Разрешите микрофон в настройках браузера.');
+    } else if (ev?.error === 'no-speech') {
+      options.onError?.('Речь не услышана. Нажмите кнопку и произнесите команду чётко.');
     }
-    finishOnce();
+    onEnd?.();
+  };
+
+  rec.onend = () => {
+    // If browser stopped before marking isFinal, still deliver what it heard!
+    if (!delivered && lastInterim.trim()) {
+      delivered = true;
+      const corrected = correctMedicalSpeech(lastInterim.trim(), options.extraVocab || []);
+      onResult(corrected);
+    }
+    onEnd?.();
+  };
+
+  try {
+    rec.start();
+  } catch {
+    onEnd?.();
+    return null;
+  }
+
+  return () => {
+    try {
+      rec.stop();
+    } catch {
+      // ignore
+    }
   };
 }

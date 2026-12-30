@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Check, Eye, Sparkles } from 'lucide-react';
 import { PillAvatar } from './PillAvatar';
 import { AptechkaLogo } from './AptechkaLogo';
@@ -11,15 +11,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ onComplete }) 
   const [step, setStep] = useState<1 | 2>(1);
   const [seniorMode, setSeniorMode] = useState(false);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('senior-mode', seniorMode);
+  }, [seniorMode]);
+
   return (
     <div
-      className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-4 sm:p-6"
+      className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-4 sm:p-6 transition-all"
       data-testid="onboarding-screen"
     >
       <div className="w-full max-w-2xl rounded-[24px] bg-[var(--bg-surface)] border border-[var(--border-soft)] p-6 sm:p-8 shadow-sm space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <AptechkaLogo size={34} />
-          <span className="text-sm font-medium text-[var(--text-secondary)] tabular-nums">Шаг {step} из 2</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              {seniorMode ? 'Крупный шрифт' : 'Обычный шрифт'}
+            </span>
+            <span className="text-sm font-medium text-[var(--text-secondary)] tabular-nums">Шаг {step} из 2</span>
+          </div>
         </div>
 
         {step === 1 ? (

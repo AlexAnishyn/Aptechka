@@ -31,6 +31,7 @@ import {
 import { MEAL_LABELS, toIsoDate } from '../utils/scheduleEngine';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 import { DesignerTimePicker } from './DesignerTimePicker';
+import { MedicationSelect } from './MedicationSelect';
 import { PillAvatar } from './PillAvatar';
 
 interface QuickAddScheduleModalProps {
@@ -421,28 +422,16 @@ export const QuickAddScheduleModal: React.FC<QuickAddScheduleModalProps> = ({
               <p className="text-xs font-medium text-[var(--text-secondary)]">
                 Или выберите из вашей Аптечки:
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {pharmacyMeds.slice(0, 8).map((med) => {
-                  const picked = matchedExistingMed?.id === med.id;
-                  return (
-                    <button
-                      key={med.id}
-                      type="button"
-                      onClick={() => handlePickExisting(med)}
-                      className={`min-h-[34px] px-3 rounded-xl border text-xs font-semibold transition-colors inline-flex items-center gap-1.5 ${
-                        picked
-                          ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
-                          : 'bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-primary)] border-[var(--border-soft)]'
-                      }`}
-                    >
-                      {picked && <Check className="w-3.5 h-3.5" />}
-                      <span>
-                        {med.name} ({med.dosage})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <MedicationSelect
+                medications={pharmacyMeds}
+                value={matchedExistingMed?.id || ''}
+                onChange={(medId) => {
+                  const found = pharmacyMeds.find((m) => m.id === medId);
+                  if (found) handlePickExisting(found);
+                }}
+                placeholder="Выбрать готовое лекарство из Аптечки..."
+                ariaLabel="Выбрать лекарство из Аптечки"
+              />
             </div>
           )}
 

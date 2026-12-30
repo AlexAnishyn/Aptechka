@@ -1243,15 +1243,29 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
   }
 }
 
+function titleMatchesMedicationQuery(title: string, query: string): boolean {
+  const normTitle = title.toLowerCase().replace(/ё/g, 'е');
+  const tokens = query
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .split(/[^a-zа-я0-9]+/i)
+    .filter((t) => t.length >= 4);
+  if (tokens.length === 0) return false;
+  return tokens.some((tok) => {
+    const stem = tok.length >= 6 ? tok.slice(0, tok.length - 1) : tok;
+    return normTitle.includes(stem);
+  });
+}
+
 async function searchWikimediaMedicationPhoto(queries: string[]): Promise<string | null> {
   for (const q of queries) {
     const clean = q.trim();
     if (clean.length < 3) continue;
     try {
-      const searchTerm = `${clean} tablets OR capsules OR box OR bottle OR medicine OR упаковка`;
+      const searchTerm = `"${clean}" (tablets OR capsules OR box OR bottle OR spray OR drops OR pack OR medicine OR упаковка)`;
       const apiUrl =
         'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6' +
-        `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=360&format=json`;
+        `&gsrsearch=${encodeURIComponent(searchTerm)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=400&format=json`;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       const resp = await fetch(apiUrl, {
@@ -1273,6 +1287,7 @@ async function searchWikimediaMedicationPhoto(queries: string[]): Promise<string
         const title = p.title || '';
         const info = p.imageinfo?.[0];
         if (!info || !isGoodMedicationPhotoTitle(title)) continue;
+        if (!titleMatchesMedicationQuery(title, clean)) continue;
         const imgUrl = info.thumburl || info.url;
         if (!imgUrl) continue;
         const dataUrl = await fetchImageAsDataUrl(imgUrl);
@@ -1460,7 +1475,7 @@ app.post('/api/medications/image', async (req, res) => {
     return;
   }
 
-  const cacheKey = `${name.toLowerCase()}__${inn.toLowerCase()}__${formType}`;
+  const cacheKey = `v3__${name.toLowerCase()}__${inn.toLowerCase()}__${dosage.toLowerCase()}__${formType}`;
   const cached = medImageCache[cacheKey];
   if (cached && cached.photoUrl && !forceRefresh) {
     res.json(cached);

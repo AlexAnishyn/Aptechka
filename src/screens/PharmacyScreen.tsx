@@ -9,6 +9,7 @@ import {
   Mic,
   MicOff,
   Minus,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { AptetchkaDatabase, Medication } from '../types/models';
 import { PillAvatar } from '../components/PillAvatar';
+import { EditMedicationModal } from '../components/EditMedicationModal';
 import { calculateStockForecast, getExpiryInfo, toIsoDate } from '../utils/scheduleEngine';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
@@ -30,6 +32,7 @@ interface PharmacyScreenProps {
   loadingImageMedIds?: string[];
   onOpenAddModal: () => void;
   onAdjustQuantity: (medId: string, delta: number) => void;
+  onUpdateMedication?: (medId: string, patch: Partial<Medication>) => void;
   onDeleteMedication: (medId: string) => void;
   onRefreshMedicationImage?: (medId: string) => void;
 }
@@ -39,12 +42,14 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
   loadingImageMedIds = [],
   onOpenAddModal,
   onAdjustQuantity,
+  onUpdateMedication,
   onDeleteMedication,
   onRefreshMedicationImage,
 }) => {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<PharmacyFilter>('all');
   const [guideMed, setGuideMed] = useState<Medication | null>(null);
+  const [editingMed, setEditingMed] = useState<Medication | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [copiedList, setCopiedList] = useState(false);
@@ -506,14 +511,27 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setGuideMed(med)}
-                  className="senior-btn app-btn w-full min-h-[46px] px-4 py-2.5 bg-[var(--bg-surface)]/85 hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-                >
-                  <BookOpen className="w-4 h-4 text-[var(--accent-text)]" />
-                  <span>Инструкция простыми словами</span>
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setGuideMed(med)}
+                    className="senior-btn app-btn min-h-[46px] px-3 py-2.5 bg-[var(--bg-surface)]/85 hover:bg-[var(--accent-soft)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                    <span className="truncate">Инструкция</span>
+                  </button>
+                  {onUpdateMedication && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingMed(med)}
+                      aria-label={`Редактировать ${med.name}`}
+                      className="senior-btn app-btn min-h-[46px] px-3 py-2.5 bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-[var(--text-primary)] font-semibold text-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4 text-[var(--accent-text)] shrink-0" />
+                      <span className="truncate">Редактировать</span>
+                    </button>
+                  )}
+                </div>
               </article>
             );
           })}
@@ -585,6 +603,18 @@ export const PharmacyScreen: React.FC<PharmacyScreenProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Edit Medication Modal */}
+      {editingMed && onUpdateMedication && (
+        <EditMedicationModal
+          medication={editingMed}
+          onSave={(medId, patch) => {
+            onUpdateMedication(medId, patch);
+            setEditingMed(null);
+          }}
+          onClose={() => setEditingMed(null)}
+        />
       )}
     </div>
   );

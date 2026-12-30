@@ -5,6 +5,7 @@ import {
   parseBloodPressureMeasurement,
   parseHeartRateMeasurement,
   parsePulseOximeterMeasurement,
+  parseVitalsImportFile,
 } from './bluetoothVitals';
 
 test('decodeIeee11073Sfloat decodes positive, negative exponent, and NaN values', () => {
@@ -63,4 +64,28 @@ test('parsePulseOximeterMeasurement parses SpO2 and pulse rate', () => {
   view.setUint16(3, 69, true); // PR 69 bpm
   const parsed = parsePulseOximeterMeasurement(view);
   assert.deepEqual(parsed, { spo2: 98, pulse: 69 });
+});
+
+test('parseVitalsImportFile imports CSV and JSON readings from smartwatches/bands', () => {
+  const csv = [
+    'date,systolic,diastolic,pulse,spo2',
+    '2026-12-28T08:15:00Z,126,82,71,98',
+    '2026-12-29T09:00:00Z,120,78,68,99',
+  ].join('\n');
+  const csvRows = parseVitalsImportFile(csv, 'mi-band.csv');
+  assert.equal(csvRows.length, 2);
+  assert.equal(csvRows[0].systolic, 126);
+  assert.equal(csvRows[0].diastolic, 82);
+  assert.equal(csvRows[0].pulse, 71);
+  assert.equal(csvRows[0].spo2, 98);
+
+  const json = JSON.stringify([
+    { sys: 132, dia: 85, hr: 76, oxygen: 97, timestamp: '2026-12-29T10:00:00Z' },
+  ]);
+  const jsonRows = parseVitalsImportFile(json, 'watch.json');
+  assert.equal(jsonRows.length, 1);
+  assert.equal(jsonRows[0].systolic, 132);
+  assert.equal(jsonRows[0].diastolic, 85);
+  assert.equal(jsonRows[0].pulse, 76);
+  assert.equal(jsonRows[0].spo2, 97);
 });

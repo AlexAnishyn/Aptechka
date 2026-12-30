@@ -32,7 +32,8 @@ import type {
   VoicePresetId,
 } from '../types/models';
 import { parseImportedDatabaseJson } from '../data/localDb';
-import { speakRussian, VOICE_PRESETS } from '../utils/voiceUtils';
+import { speakRussian, stopSpeaking, VOICE_PRESETS } from '../utils/voiceUtils';
+import { ThemeStylePreviewArt } from './ThemeStylePreviewArt';
 import {
   ACCESS_LEVEL_LABELS,
   buildSharedSnapshotForRelative,
@@ -182,14 +183,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [shares, setShares] = useState<RelativeShareGrant[]>(() => db.relative_shares || []);
   const [relName, setRelName] = useState('');
   const [relRelation, setRelRelation] = useState('Дочь');
-  const [relPhone, setRelPhone] = useState('');
   const [relPerms, setRelPerms] = useState<RelativeSectionPermissions>({
     ...DEFAULT_RELATIVE_PERMISSIONS,
   });
-  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [shareFormError, setShareFormError] = useState<string | null>(null);
+  const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
+  const [copiedGrantId, setCopiedGrantId] = useState<string | null>(null);
+  const [savedGrantId, setSavedGrantId] = useState<string | null>(null);
   const [syncingShareId, setSyncingShareId] = useState<string | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joiningCode, setJoiningCode] = useState(false);
+  const [folderActionNote, setFolderActionNote] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -216,14 +220,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleAddRelativeShare = async () => {
     const cleanName = relName.trim();
     if (!cleanName) {
-      setShareFeedback('Укажите имя родственника или близкого.');
+      setShareFormError('Укажите имя родственника или близкого.');
       return;
     }
+    setShareFormError(null);
     const newGrant: RelativeShareGrant = {
       id: `share-${Date.now()}`,
       name: cleanName,
       relation: relRelation.trim() || 'Близкий',
-      phone: relPhone.trim() || undefined,
       invite_code: generateInviteCode(),
       permissions: { ...relPerms },
       created_at: new Date().toISOString(),
@@ -232,7 +236,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setShares(nextShares);
     onUpdateRelativeShares(nextShares);
     setRelName('');
-    setRelPhone('');
     setSyncingShareId(newGrant.id);
     const snapshot = buildSharedSnapshotForRelative({ ...db, relative_shares: nextShares }, newGrant);
     const res = await publishRelativeShare(snapshot, settings.api_base_url);
@@ -243,12 +246,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       );
       setShares(synced);
       onUpdateRelativeShares(synced);
-      setShareFeedback(
-        `Доступ для «${cleanName}» создан! Передайте код ${newGrant.invite_code} для входа в Aptechka.`,
-      );
-    } else {
-      setShareFeedback(`Доступ сохранён локально (код ${newGrant.invite_code}). ${res.error || ''}`);
     }
+    setSavedGrantId(newGrant.id);
+    window.setTimeout(() => setSavedGrantId((cur) => (cur === newGrant.id ? null : cur)), 2500);
   };
 
   const handleChangeGrantPerm = async (
@@ -267,9 +267,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (updated) {
       setSyncingShareId(grantId);
       const snapshot = buildSharedSnapshotForRelative({ ...db, relative_shares: nextShares }, updated);
-      await publishRelativeShare(snapshot, settings.api_base_url);
+      await publishRelativeShare(snapshot, settings.api_base_url).catch(() => {});
       setSyncingShareId(null);
-      setShareFeedback(`Права доступа для «${updated.name}» обновлены.`);
+      setSavedGrantId(grantId);
+      window.setTimeout(() => setSavedGrantId((cur) => (cur === grantId ? null : cur)), 1800);
     }
   };
 
@@ -277,34 +278,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const nextShares = shares.filter((g) => g.id !== grantId);
     setShares(nextShares);
     onUpdateRelativeShares(nextShares);
-    setShareFeedback('Родственник удалён из списка доступа.');
   };
 
   const handleCopyInviteCode = async (grant: RelativeShareGrant) => {
-    const shareUrl = `${window.location.origin}/?autostart=1&share=${encodeURIComponent(grant.invite_code)}`;
-    const text = `Aptechka — доступ к профилю (${activeMember.name || 'близкого'}). Код: ${grant.invite_code} · Ссылка: ${shareUrl}`;
     try {
-      await navigator.clipboard.writeText(text);
-      setShareFeedback(`Код ${grant.invite_code} и ссылка скопированы — отправьте их «${grant.name}».`);
+      await navigator.clipboard.writeText(grant.invite_code);
     } catch {
-      setShareFeedback(`Код доступа для «${grant.name}»: ${grant.invite_code}`);
+      // Clipboard fallback in non-secure contexts
     }
+    setCopiedGrantId(grant.id);
+    window.setTimeout(() => setCopiedGrantId((cur) => (cur === grant.id ? null : cur)), 2400);
   };
 
-  const handleOpenByCode = async (overrideCode?: string) => {
-    const code = (overrideCode ?? joinCodeInput).trim().toUpperCase();
+  const handlePreviewGrant = (grant: RelativeShareGrant) => {
+    const snapshot = buildSharedSnapshotForRelative({ ...db, relative_shares: shares }, grant);
+    publishRelativeShare(snapshot, settings.api_base_url).catch(() => {});
+    onOpenSharedProfile(snapshot);
+  };
+
+  const handleOpenByCode = async () => {
+    const code = joinCodeInput.trim().toUpperCase();
     if (!code) {
-      setShareFeedback('Введите код доступа, который вам прислал близкий.');
+      setJoinFeedback('Введите код доступа, который вам прислал близкий.');
       return;
     }
     setJoiningCode(true);
-    setShareFeedback(null);
+    setJoinFeedback(null);
+    const localGrant = shares.find((g) => g.invite_code.toUpperCase() === code);
     const res = await fetchSharedProfileByCode(code, settings.api_base_url);
     setJoiningCode(false);
     if (res.ok) {
       onOpenSharedProfile(res.snapshot);
+    } else if (localGrant) {
+      onOpenSharedProfile(buildSharedSnapshotForRelative({ ...db, relative_shares: shares }, localGrant));
     } else {
-      setShareFeedback(res.error);
+      setJoinFeedback(res.error);
     }
   };
 
@@ -321,6 +329,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleTestVoice = (presetId?: VoicePresetId) => {
     const chosen = presetId || settings.voice_preset || 'kore_warm';
+    if (voiceTestState?.id === chosen) {
+      stopSpeaking();
+      setVoiceTestState(null);
+      return;
+    }
     setVoiceTestState({ id: chosen, phase: 'loading' });
     speakRussian(
       'Добрый день! В девять часов утра нужно принять одну белую круглую таблетку Амлодипина после завтрака.',
@@ -361,6 +374,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } else {
       setImportStatus({ ok: false, text: res.error });
     }
+  };
+
+  const handleRevealBackupFolder = async () => {
+    const res = await openAutoBackupFolder(settings.api_base_url);
+    const folderPath = res.ok ? res.folderPath : backupInfo?.folderPath || '';
+    if (folderPath) {
+      try {
+        await navigator.clipboard.writeText(folderPath);
+      } catch {
+        // ignore clipboard unavailability
+      }
+    }
+    if (res.ok && res.openedExternally) {
+      setFolderActionNote(`Папка открыта: ${res.folderPath}`);
+    } else if (folderPath) {
+      setFolderActionNote(`Путь к папке скопирован: ${folderPath}. Вы можете также скачать любую копию ниже.`);
+    } else {
+      setFolderActionNote('Папка копий доступна для скачивания и восстановления прямо в списке ниже.');
+    }
+  };
+
+  const handleSaveSnapshotToDisk = async () => {
+    const jsonText = JSON.stringify(db, null, 2);
+    const fileName = `aptechka-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const winWithPicker = window as Window & {
+      showDirectoryPicker?: () => Promise<{
+        getFileHandle: (name: string, opts: { create: boolean }) => Promise<{
+          createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }>;
+        }>;
+      }>;
+    };
+    if (typeof winWithPicker.showDirectoryPicker === 'function') {
+      try {
+        const dirHandle = await winWithPicker.showDirectoryPicker();
+        const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(jsonText);
+        await writable.close();
+        setFolderActionNote(`Копия ${fileName} сохранена в выбранную папку на устройстве.`);
+        return;
+      } catch {
+        // User cancelled or picker blocked inside iframe — fall back to direct download
+      }
+    }
+    downloadBackupJson(jsonText, fileName);
+    setFolderActionNote(`Файл ${fileName} сохранён в загрузки вашего устройства.`);
   };
 
   const handleRestoreFromBackupFile = async (entry: AutoBackupFileEntry) => {
@@ -481,7 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
           </label>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {STYLE_OPTIONS.map((st) => {
               const active = settings.theme_style === st.id;
               return (
@@ -491,14 +550,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => applySettingLive({ theme_style: st.id })}
                   aria-pressed={active}
                   title={st.desc}
-                  className={`p-2.5 text-left transition-colors space-y-2 border-2 min-w-0 ${
+                  className={`p-2 text-left transition-all space-y-2 border-2 min-w-0 cursor-pointer ${
                     active
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent)] shadow-xs'
                       : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)] hover:bg-[var(--bg-surface-hover)]'
                   }`}
                   style={{ borderRadius: st.previewRadius }}
                 >
-                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="overflow-hidden" style={{ borderRadius: '10px' }}>
+                    <ThemeStylePreviewArt styleId={st.id} />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 min-w-0 px-0.5">
                     <span
                       className="block font-bold text-xs sm:text-sm text-[var(--text-primary)] leading-tight truncate"
                       style={{ fontFamily: st.fontSample }}
@@ -506,20 +569,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {st.name}
                     </span>
                     {active && <Check className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    {st.swatches.map((hex, i) => (
-                      <span
-                        key={i}
-                        className="h-3.5 flex-1"
-                        style={{
-                          backgroundColor: hex,
-                          borderRadius: st.previewRadius === '22px' ? '999px' : st.previewRadius === '4px' ? '2px' : '5px',
-                          border: st.previewBorder,
-                        }}
-                      />
-                    ))}
                   </div>
                 </button>
               );
@@ -574,7 +623,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         role="radio"
                         aria-checked={selected}
                         onClick={() => applySettingLive({ voice_preset: voice.id })}
-                        className="flex-1 min-w-0 text-left flex items-center gap-2.5 py-0.5"
+                        className="flex-1 min-w-0 text-left flex items-center gap-2.5 py-0.5 cursor-pointer"
                       >
                         <span
                           className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
@@ -602,7 +651,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         onClick={() => handleTestVoice(voice.id)}
                         aria-label={`Прослушать голос ${voice.name}`}
-                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
                           activePhase
                             ? 'bg-[var(--text-primary)] text-[var(--bg-canvas)] border-[var(--text-primary)]'
                             : 'bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] text-[var(--accent-text)] border-[var(--border-soft)]'
@@ -617,7 +666,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {activePhase === 'loading'
                             ? 'Загрузка...'
                             : activePhase === 'playing'
-                              ? 'Звучит...'
+                              ? 'Стоп'
                               : 'Проба'}
                         </span>
                       </button>
@@ -654,36 +703,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="low-stock" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Порог малого остатка (шт.)
-              </label>
-              <input
-                id="low-stock"
-                type="number"
-                min={1}
-                value={settings.low_stock_threshold}
-                onChange={(e) =>
-                  setSettings({ ...settings, low_stock_threshold: Math.max(1, Number(e.target.value)) })
-                }
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
-              />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] flex flex-col justify-between gap-2.5">
+              <div>
+                <label htmlFor="low-stock" className="block text-sm font-bold text-[var(--text-primary)]">
+                  Напомнить о покупке лекарства
+                </label>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Подсвечивать препарат, когда останется меньше указанного количества
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="low-stock"
+                  type="number"
+                  min={1}
+                  value={settings.low_stock_threshold}
+                  onChange={(e) =>
+                    setSettings({ ...settings, low_stock_threshold: Math.max(1, Number(e.target.value)) })
+                  }
+                  className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-[var(--text-primary)]"
+                />
+                <span className="text-xs font-bold text-[var(--text-secondary)] shrink-0">шт.</span>
+              </div>
             </div>
-            <div>
-              <label htmlFor="exp-days" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Предупреждать о сроке (дней)
-              </label>
-              <input
-                id="exp-days"
-                type="number"
-                min={7}
-                value={settings.expiry_warning_days}
-                onChange={(e) =>
-                  setSettings({ ...settings, expiry_warning_days: Math.max(7, Number(e.target.value)) })
-                }
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-[var(--text-primary)]"
-              />
+
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] flex flex-col justify-between gap-2.5">
+              <div>
+                <label htmlFor="exp-days" className="block text-sm font-bold text-[var(--text-primary)]">
+                  Предупредить о сроке годности
+                </label>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  За сколько дней до конца срока показывать предупреждение в аптечке
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="exp-days"
+                  type="number"
+                  min={7}
+                  value={settings.expiry_warning_days}
+                  onChange={(e) =>
+                    setSettings({ ...settings, expiry_warning_days: Math.max(7, Number(e.target.value)) })
+                  }
+                  className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num font-bold text-[var(--text-primary)]"
+                />
+                <span className="text-xs font-bold text-[var(--text-secondary)] shrink-0">дней</span>
+              </div>
             </div>
           </div>
         </section>
@@ -731,7 +797,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     care: { ...settings.care, contact_phone: e.target.value },
                   })
                 }
-                placeholder="+7 (999) 000-00-00"
+                placeholder="+380 (67) 000-00-00"
                 className="w-full min-h-[46px] px-3.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
               />
             </div>
@@ -857,7 +923,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </section>
 
         {/* 4. Granular Relative Access Sharing (Relatives who also use Aptechka) */}
-        <section className="space-y-4 pt-2 border-t border-[var(--border-soft)]">
+        <section className="space-y-4 pt-3 border-t border-[var(--border-soft)]">
           <div className="flex items-center gap-2 text-[var(--accent-text)]">
             <Users className="w-5 h-5" />
             <h3 className="font-display font-bold text-base text-[var(--text-primary)]">
@@ -865,27 +931,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </h3>
           </div>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
-            Выберите, какие разделы могут просматривать или редактировать родственники по коду доступа.
+            Создайте код доступа и выберите, какие разделы могут просматривать или редактировать ваши близкие.
           </p>
 
-          {/* Add new relative form */}
+          {/* Card A: Create New Relative Access */}
           <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <p className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+              Новый доступ
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="rel-share-name" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                <label htmlFor="rel-share-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                   Имя родственника
                 </label>
                 <input
                   id="rel-share-name"
                   type="text"
                   value={relName}
-                  onChange={(e) => setRelName(e.target.value)}
+                  onChange={(e) => {
+                    setRelName(e.target.value);
+                    setShareFormError(null);
+                  }}
                   placeholder="Например: Елена"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                 />
               </div>
               <div>
-                <label htmlFor="rel-share-relation" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                <label htmlFor="rel-share-relation" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                   Кто это
                 </label>
                 <input
@@ -894,33 +966,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={relRelation}
                   onChange={(e) => setRelRelation(e.target.value)}
                   placeholder="Дочь / Сын / Супруг"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
-                />
-              </div>
-              <div>
-                <label htmlFor="rel-share-phone" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Телефон (необязательно)
-                </label>
-                <input
-                  id="rel-share-phone"
-                  type="tel"
-                  value={relPhone}
-                  onChange={(e) => setRelPhone(e.target.value)}
-                  placeholder="+7 (999) 000-00-00"
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm text-[var(--text-primary)]"
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] text-sm text-[var(--text-primary)]"
                 />
               </div>
             </div>
 
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[var(--text-secondary)]">
-                Уровень доступа по разделам:
+                Права доступа по разделам:
               </p>
               <div className="space-y-1.5">
                 {SECTION_SHARE_META.map((sec) => (
                   <div
                     key={sec.key}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
                   >
                     <div className="min-w-0">
                       <p className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">{sec.label}</p>
@@ -934,7 +993,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             key={lvl}
                             type="button"
                             onClick={() => setRelPerms((p) => ({ ...p, [sec.key]: lvl }))}
-                            className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
+                            className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                               active
                                 ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
                                 : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-soft)]'
@@ -950,109 +1009,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
+            {shareFormError && (
+              <p role="alert" className="text-xs font-semibold text-[var(--danger-text)]">
+                {shareFormError}
+              </p>
+            )}
+
             <button
               type="button"
               onClick={handleAddRelativeShare}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2"
+              className="min-h-[44px] px-4 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-btn-text)] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
             >
               <UserPlus className="w-4 h-4" />
-              <span>Добавить родственника и создать код доступа</span>
+              <span>Создать код доступа</span>
             </button>
           </div>
 
-          {shareFeedback && (
-            <p role="status" className="text-xs sm:text-sm font-semibold text-[var(--accent-text)]">
-              {shareFeedback}
-            </p>
-          )}
-
-          {/* Active shared relatives list */}
+          {/* Card B: Active Shared Relatives List (strictly separated cards, zero scroll jump) */}
           {shares.length > 0 && (
             <div className="space-y-3">
-              {shares.map((grant) => (
-                <div
-                  key={grant.id}
-                  className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-bold text-sm text-[var(--text-primary)]">
-                        {grant.name}{' '}
-                        <span className="font-normal text-xs text-[var(--text-secondary)]">
-                          · {grant.relation}
-                          {grant.phone ? ` · ${grant.phone}` : ''}
-                        </span>
-                      </p>
-                      <p className="font-mono-num text-xs font-bold text-[var(--accent-text)] mt-0.5">
-                        Код доступа: {grant.invite_code}
-                        {syncingShareId === grant.id ? ' (синхронизация...)' : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyInviteCode(grant)}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-[var(--accent-text)]" />
-                        <span>Копировать</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenByCode(grant.invite_code)}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Проверить вид</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteGrant(grant.id)}
-                        aria-label={`Удалить доступ для ${grant.name}`}
-                        className="w-9 h-9 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-soft)] text-[var(--danger-text)] flex items-center justify-center"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+              <p className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+                Активные доступы ({shares.length})
+              </p>
+              {shares.map((grant) => {
+                const shareUrl = `${window.location.origin}/?autostart=1&share=${encodeURIComponent(grant.invite_code)}`;
+                const inviteMessage = `Aptechka — доступ к профилю (${activeMember.name || 'близкого'}). Код доступа: ${grant.invite_code} · Ссылка: ${shareUrl}`;
+                const tgShareHref = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`Aptechka — код доступа: ${grant.invite_code}`)}`;
+                const waShareHref = `https://wa.me/?text=${encodeURIComponent(inviteMessage)}`;
+                const viberShareHref = `viber://forward?text=${encodeURIComponent(inviteMessage)}`;
+                const isCopied = copiedGrantId === grant.id;
+                const isSaved = savedGrantId === grant.id;
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {SECTION_SHARE_META.map((sec) => (
-                      <div
-                        key={sec.key}
-                        className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)]"
-                      >
-                        <span className="text-xs font-semibold text-[var(--text-primary)]">{sec.label}</span>
-                        <div className="inline-flex gap-1">
-                          {(['none', 'view', 'edit'] as SectionAccessLevel[]).map((lvl) => {
-                            const active = grant.permissions[sec.key] === lvl;
-                            return (
-                              <button
-                                key={lvl}
-                                type="button"
-                                onClick={() => handleChangeGrantPerm(grant.id, sec.key, lvl)}
-                                className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                                  active
-                                    ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
-                                    : 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-soft)]'
-                                }`}
-                              >
-                                {ACCESS_LEVEL_LABELS[lvl]}
-                              </button>
-                            );
-                          })}
+                return (
+                  <div
+                    key={grant.id}
+                    className="p-4 rounded-2xl bg-[var(--bg-surface)] border-2 border-[var(--border-soft)] shadow-xs space-y-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-display font-bold text-base text-[var(--text-primary)]">
+                            {grant.name}
+                          </p>
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]">
+                            {grant.relation}
+                          </span>
+                          {syncingShareId === grant.id ? (
+                            <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                              Сохранение...
+                            </span>
+                          ) : isSaved ? (
+                            <span className="text-[11px] font-bold text-[var(--accent-text)] inline-flex items-center gap-1">
+                              <Check className="w-3 h-3" />
+                              Сохранено
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)]">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">Код:</span>
+                          <span
+                            data-testid="relative-invite-code"
+                            className="font-mono-num text-xs sm:text-sm font-extrabold text-[var(--accent-text)] tracking-wide"
+                          >
+                            {grant.invite_code}
+                          </span>
                         </div>
                       </div>
-                    ))}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyInviteCode(grant)}
+                          className={`min-h-[36px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            isCopied
+                              ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                              : 'bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border-[var(--border-soft)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5 text-[var(--accent-text)]" />}
+                          <span>{isCopied ? 'Скопировано' : 'Копировать'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewGrant(grant)}
+                          className="min-h-[36px] px-3 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--bg-surface-hover)] border border-[var(--accent-border)] text-xs font-bold text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Предпросмотр</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteGrant(grant.id)}
+                          aria-label={`Удалить доступ для ${grant.name}`}
+                          className="w-9 h-9 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--danger-soft)] border border-[var(--border-soft)] text-[var(--danger-text)] flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Quick Messenger Share Row */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <a
+                        href={tgShareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[36px] px-2.5 rounded-xl bg-[#229ED9]/12 hover:bg-[#229ED9]/20 border border-[#229ED9]/35 text-[#0E74A6] dark:text-[#7DD3FC] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <span>Telegram</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <a
+                        href={waShareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[36px] px-2.5 rounded-xl bg-[#25D366]/14 hover:bg-[#25D366]/22 border border-[#25D366]/40 text-[#15803D] dark:text-[#86EFAC] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <span>WhatsApp</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <a
+                        href={viberShareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[36px] px-2.5 rounded-xl bg-[#7360F2]/14 hover:bg-[#7360F2]/22 border border-[#7360F2]/35 text-[#5B46E8] dark:text-[#C4B5FD] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <span>Viber</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    </div>
+
+                    {/* Section Permissions Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[var(--border-soft)]">
+                      {SECTION_SHARE_META.map((sec) => (
+                        <div
+                          key={sec.key}
+                          className="flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)]"
+                        >
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">{sec.label}</span>
+                          <div className="inline-flex gap-1">
+                            {(['none', 'view', 'edit'] as SectionAccessLevel[]).map((lvl) => {
+                              const active = grant.permissions[sec.key] === lvl;
+                              return (
+                                <button
+                                  key={lvl}
+                                  type="button"
+                                  onClick={() => handleChangeGrantPerm(grant.id, sec.key, lvl)}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[var(--accent)] text-[var(--accent-btn-text)] border-[var(--accent)]'
+                                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-soft)]'
+                                  }`}
+                                >
+                                  {ACCESS_LEVEL_LABELS[lvl]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          {/* Join another relative's profile by code */}
-          <div className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2">
-            <label htmlFor="join-relative-code" className="block text-xs font-semibold text-[var(--text-primary)]">
+          {/* Card C: Join another relative's profile by code */}
+          <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] space-y-2.5">
+            <label htmlFor="join-relative-code" className="block text-xs font-bold text-[var(--text-primary)]">
               Открыть профиль родственника по коду доступа
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -1060,20 +1185,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="join-relative-code"
                 type="text"
                 value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(e.target.value)}
+                onChange={(e) => {
+                  setJoinCodeInput(e.target.value);
+                  setJoinFeedback(null);
+                }}
                 placeholder="Например: APT-7K4M-9P2Q"
                 className="flex-1 min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-soft)] font-mono-num text-sm uppercase text-[var(--text-primary)]"
               />
               <button
                 type="button"
                 disabled={joiningCode}
-                onClick={() => handleOpenByCode()}
-                className="min-h-[42px] px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+                onClick={handleOpenByCode}
+                className="min-h-[42px] px-4 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
               >
                 {joiningCode ? <Loader2 className="w-4 h-4 animate-spin" /> : <ExternalLink className="w-4 h-4" />}
                 <span>Открыть профиль</span>
               </button>
             </div>
+            {joinFeedback && (
+              <p role="status" className="text-xs font-semibold text-[var(--danger-text)]">
+                {joinFeedback}
+              </p>
+            )}
           </div>
         </section>
 
@@ -1124,20 +1257,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {backupFolderOpen && (
             <div
               data-testid="backup-folder-explorer"
-              className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--accent-border)] space-y-2.5"
+              className="p-3.5 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--accent-border)] space-y-3"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[var(--text-primary)]">
                   Сохранённые копии ({backupInfo?.files?.length || 0})
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setBackupFolderOpen(false)}
-                  className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  Скрыть
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleRevealBackupFolder}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--accent-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Открыть папку с файлами</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveSnapshotToDisk}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                    <span>Сохранить в папку на диске</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBackupFolderOpen(false)}
+                    className="min-h-[32px] px-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Скрыть
+                  </button>
+                </div>
               </div>
+
+              {backupInfo?.folderPath && (
+                <p className="text-[11px] font-mono-num text-[var(--text-secondary)] bg-[var(--bg-surface)] px-2.5 py-1.5 rounded-lg border border-[var(--border-soft)] truncate">
+                  {backupInfo.folderPath}
+                </p>
+              )}
+
+              {folderActionNote && (
+                <p role="status" className="text-xs font-semibold text-[var(--accent-text)]">
+                  {folderActionNote}
+                </p>
+              )}
 
               {backupInfo?.files && backupInfo.files.length > 0 ? (
                 <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">

@@ -59,7 +59,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   onboarding_completed: false,
   care: {
     contact_name: 'Елена (дочь)',
-    contact_phone: '+7 (916) 555-24-18',
+    contact_phone: '+380 (67) 555-24-18',
     emergency_phone: '',
     preferred_messenger: 'whatsapp',
     auto_alert_enabled: true,

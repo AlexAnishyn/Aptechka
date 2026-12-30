@@ -9,7 +9,9 @@ import {
   Mic,
   MicOff,
   Plus,
+  Upload,
   Watch,
+  X,
 } from 'lucide-react';
 import type { HealthDiaryEntry } from '../types/models';
 import {
@@ -19,7 +21,11 @@ import {
   parseSpokenVitals,
   type VitalsPeriod,
 } from '../utils/vitalsChart';
-import { connectAndReadSmartBand, isWebBluetoothSupported } from '../utils/bluetoothVitals';
+import {
+  connectAndReadSmartBand,
+  isWebBluetoothSupported,
+  parseVitalsImportFile,
+} from '../utils/bluetoothVitals';
 import { isSpeechRecognitionSupported, startRussianVoiceInput } from '../utils/voiceUtils';
 
 interface VitalsTrackerSectionProps {
@@ -55,6 +61,9 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
   const [listening, setListening] = useState(false);
   const stopVoiceRef = useRef<(() => void) | null>(null);
   const [bleConnecting, setBleConnecting] = useState(false);
+  const [showBandPanel, setShowBandPanel] = useState(false);
+  const [bandHint, setBandHint] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const bleSupported = isWebBluetoothSupported();
   const voiceSupported = isSpeechRecognitionSupported();
@@ -257,14 +266,20 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
     );
   };
 
-  const handleConnectSmartBand = async () => {
+  const handleConnectSmartBand = async (acceptAll = false) => {
     setBleConnecting(true);
     setFeedback(null);
-    const res = await connectAndReadSmartBand();
+    setBandHint(null);
+    const res = await connectAndReadSmartBand({ acceptAll });
     setBleConnecting(false);
 
     if (!res.ok) {
-      setFeedback({ kind: 'err', text: res.error });
+      if (res.code === 'cancelled') {
+        setFeedback({ kind: 'err', text: res.error });
+        return;
+      }
+      setShowBandPanel(true);
+      setBandHint(res.error);
       return;
     }
 
@@ -302,10 +317,69 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
     if (r.systolic && r.diastolic) parts.push(`давление ${r.systolic}/${r.diastolic}`);
     if (r.pulse) parts.push(`пульс ${r.pulse} уд/мин`);
     if (r.spo2) parts.push(`кислород ${r.spo2}%`);
+    setShowBandPanel(false);
+    setBandHint(null);
     setFeedback({
       kind: 'ok',
       text: `Получено с «${r.deviceName}»: ${parts.join(', ')}.`,
     });
+  };
+
+  const handleImportTrackerFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const readings = parseVitalsImportFile(text, file.name);
+      if (readings.length === 0) {
+        setBandHint(
+          'В файле не найдено распознаваемых замеров давления, пульса или кислорода. Поддерживаются CSV и JSON выгрузки из часов/браслетов.',
+        );
+        return;
+      }
+
+      for (const r of readings) {
+        if (r.systolic && r.diastolic) {
+          onAddEntry({
+            type: 'bp',
+            value_primary: r.systolic,
+            value_secondary: r.diastolic,
+            pulse: r.pulse,
+            spo2: r.spo2,
+            note: `Импорт: ${r.deviceName}`,
+            recorded_at: r.measuredAt,
+          });
+        } else if (r.spo2) {
+          onAddEntry({
+            type: 'spo2',
+            value_primary: r.spo2,
+            pulse: r.pulse,
+            spo2: r.spo2,
+            note: `Импорт: ${r.deviceName}`,
+            recorded_at: r.measuredAt,
+          });
+        } else if (r.pulse) {
+          onAddEntry({
+            type: 'bp',
+            value_primary: 0,
+            pulse: r.pulse,
+            note: `Импорт: ${r.deviceName}`,
+            recorded_at: r.measuredAt,
+          });
+        }
+      }
+
+      setShowBandPanel(false);
+      setBandHint(null);
+      setFeedback({
+        kind: 'ok',
+        text: `Импортировано замеров из «${file.name}»: ${readings.length}. График обновлён.`,
+      });
+    } catch {
+      setBandHint('Не удалось прочитать выбранный файл.');
+    }
   };
 
   const toPolyline = (coords: Array<{ x: number; y: number }>) =>
@@ -327,7 +401,7 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
 
         <button
           type="button"
-          onClick={handleConnectSmartBand}
+          onClick={() => handleConnectSmartBand(false)}
           disabled={bleConnecting}
           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-sky-600 text-white text-xs sm:text-sm font-bold shadow-sm hover:bg-sky-700 disabled:opacity-60 cursor-pointer transition-colors shrink-0"
         >
@@ -335,6 +409,67 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
           {bleConnecting ? 'Поиск браслета...' : 'Подключить браслет'}
         </button>
       </div>
+
+      {/* Inline Smart Band / Watch Connection & File Import Panel */}
+      {showBandPanel && (
+        <div className="rounded-2xl bg-sky-50/90 border border-sky-200 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Watch size={18} className="text-sky-700 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold text-slate-900">
+                  Подключение смарт-браслета и часов
+                </p>
+                {bandHint && (
+                  <p className="text-xs font-medium text-slate-700 mt-1 leading-relaxed">
+                    {bandHint}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBandPanel(false)}
+              aria-label="Скрыть панель подключения браслета"
+              className="w-8 h-8 rounded-lg bg-white/80 hover:bg-white text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {bleSupported && (
+              <button
+                type="button"
+                onClick={() => handleConnectSmartBand(true)}
+                disabled={bleConnecting}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <Bluetooth size={14} />
+                <span>Искать все Bluetooth-устройства</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-sky-300 text-sky-900 text-xs font-bold cursor-pointer"
+            >
+              <Upload size={14} />
+              <span>Загрузить файл из часов (CSV / JSON)</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.json,.txt"
+              onChange={handleImportTrackerFile}
+              className="hidden"
+            />
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Поддерживаются Bluetooth-тонометры, пульсоксиметры и фитнес-браслеты (Mi Band, Amazfit, Huawei, Omron, Beurer), а также импорт выгрузки замеров в CSV или JSON.
+          </p>
+        </div>
+      )}
 
       {/* Latest Metric Cards */}
       <div className="grid grid-cols-3 gap-2 sm:gap-3 min-w-0">
@@ -694,12 +829,7 @@ export const VitalsTrackerSection: React.FC<VitalsTrackerSectionProps> = ({
           </button>
         </div>
 
-        {!bleSupported && (
-          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-            <Watch size={13} className="shrink-0 text-sky-600" />
-            Синхронизация с Bluetooth-браслетами доступна в Chrome / Edge и Android Chrome.
-          </p>
-        )}
+
 
         {feedback && (
           <div

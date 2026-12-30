@@ -137,6 +137,15 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
     [db.health_diary, activeMember.id],
   );
 
+  const extraDoseAndEventEntries = useMemo(
+    () =>
+      memberDiaryEntries
+        .filter((d) => d.type === 'symptom' && Boolean(d.note?.trim()))
+        .sort((a, b) => b.recorded_at.localeCompare(a.recorded_at))
+        .slice(0, 12),
+    [memberDiaryEntries],
+  );
+
   const filteredConditions = useMemo(() => {
     if (statusFilter === 'all') return memberConditions;
     return memberConditions.filter((c) => c.status === statusFilter);
@@ -531,6 +540,59 @@ export const MedicalCardScreen: React.FC<MedicalCardScreenProps> = ({
             apiBaseUrl={db.settings.api_base_url}
             onAddEntry={onAddDiaryEntry}
           />
+
+          {extraDoseAndEventEntries.length > 0 && (
+            <section
+              data-testid="health-events-log"
+              aria-label="События и дополнительные приёмы"
+              className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-5 space-y-3 min-w-0"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-[var(--warn-text)] shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                    События и дополнительные приёмы ({extraDoseAndEventEntries.length})
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Зафиксированные внеплановые и повторные приёмы лекарств, а также заметки о самочувствии
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {extraDoseAndEventEntries.map((ev) => {
+                  const isExtraDose = /дополнительн|повторн/i.test(ev.note || '');
+                  return (
+                    <div
+                      key={ev.id}
+                      className={`app-card-inner px-3.5 py-2.5 flex items-start justify-between gap-3 ${
+                        isExtraDose
+                          ? 'bg-[var(--warn-soft)] border-[var(--warn-border)]'
+                          : 'bg-[var(--bg-surface-muted)] border-[var(--border-soft)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p
+                          className={`text-sm font-semibold leading-snug break-words ${
+                            isExtraDose ? 'text-[var(--warn-text)]' : 'text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {ev.note}
+                        </p>
+                        <p className="text-[11px] font-mono-num text-[var(--text-secondary)] mt-0.5">
+                          {new Date(ev.recorded_at).toLocaleString('ru-RU', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Structured Health Features with direct Voice Dictation (auto-synced in real time, NO manual Refresh button) */}
           <section className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-4 sm:p-6 space-y-4 min-w-0">

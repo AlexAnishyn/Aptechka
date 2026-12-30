@@ -325,3 +325,197 @@ export function calculateStockForecast(
   };
 }
 
+/**
+ * Computes the next snooze time ("HH:MM") when shifting a dose by +deltaMinutes (default 15).
+ * Always shifts relative to the LATER of (existing snooze time or scheduled time) and `now`,
+ * so snoozing an 18:00 dose at 04:30 moves it to 18:15 (and a second click moves it to 18:30),
+ * whereas snoozing an already-due 08:00 dose at 09:00 moves it to 09:15.
+ */
+export function computeSnoozedTime(
+  scheduledTimeHHMM: string,
+  currentSnoozedUntil?: string,
+  now = new Date(),
+  deltaMinutes = 15,
+): string {
+  const refStr =
+    currentSnoozedUntil && /^\d{1,2}:\d{2}$/.test(currentSnoozedUntil.trim())
+      ? currentSnoozedUntil.trim()
+      : scheduledTimeHHMM;
+
+  const [hStr, mStr] = (refStr || '').split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+
+  let baseMs = now.getTime();
+  if (!Number.isNaN(h) && !Number.isNaN(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+    const scheduledToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      h,
+      m,
+      0,
+      0,
+    );
+    if (scheduledToday.getTime() > baseMs) {
+      baseMs = scheduledToday.getTime();
+    }
+  }
+
+  const target = new Date(baseMs + deltaMinutes * 60_000);
+  const hh = String(target.getHours()).padStart(2, '0');
+  const mm = String(target.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export interface PrnDoseConfig {
+  doseUnit: string;
+  defaultAmount: number;
+  step: number;
+  min: number;
+  max: number;
+  quickAmounts: number[];
+  isContainerUnit: boolean;
+  deductsFromStock: boolean;
+  stockNote?: string;
+}
+
+const CONTAINER_UNIT_RE = /^(флак|тюб|баллон|уп|банк|бутыл|кор)/i;
+
+/**
+ * Determines the intuitive dose unit, quick amount buttons, and whether a PRN intake
+ * should deduct from `medication.quantity_current` (e.g. tablets/capsules/sachets deduct;
+ * whole bottles/sprays/tubes like "1 флак." do NOT wipe out the entire bottle on 1 spray!).
+ */
+export function getPrnDoseConfig(
+  med: Pick<Medication, 'form_type' | 'unit'>,
+): PrnDoseConfig {
+  const rawUnit = (med.unit || '').trim();
+  const isContainerStock = CONTAINER_UNIT_RE.test(rawUnit);
+
+  const finalize = (cfg: Omit<PrnDoseConfig, 'isContainerUnit'>): PrnDoseConfig => ({
+    ...cfg,
+    isContainerUnit: isContainerStock || !cfg.deductsFromStock,
+  });
+
+  switch (med.form_type) {
+    case 'spray':
+      return finalize({
+        doseUnit: 'впрыск.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 6,
+        quickAmounts: [1, 2, 3],
+        deductsFromStock: !isContainerStock && /^доз|впрыск/i.test(rawUnit),
+        stockNote: isContainerStock ? 'Флакон остаётся в аптечке (расход по впрыскиваниям)' : undefined,
+      });
+    case 'drops':
+      return finalize({
+        doseUnit: 'кап.',
+        defaultAmount: 10,
+        step: 5,
+        min: 1,
+        max: 60,
+        quickAmounts: [5, 10, 15, 20],
+        deductsFromStock: !isContainerStock && /^кап/i.test(rawUnit),
+        stockNote: isContainerStock ? 'Флакон остаётся в аптечке (расход по каплям)' : undefined,
+      });
+    case 'syrup':
+      return finalize({
+        doseUnit: 'мл',
+        defaultAmount: 5,
+        step: 2.5,
+        min: 2.5,
+        max: 30,
+        quickAmounts: [5, 10, 15],
+        deductsFromStock: !isContainerStock && /^мл/i.test(rawUnit),
+        stockNote: isContainerStock ? 'Флакон остаётся в аптечке (расход в мл)' : undefined,
+      });
+    case 'ointment':
+      return finalize({
+        doseUnit: 'нанес.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 4,
+        quickAmounts: [1, 2],
+        deductsFromStock: false,
+        stockNote: 'Тюбик остаётся в аптечке',
+      });
+    case 'inhaler':
+      return finalize({
+        doseUnit: 'вдох.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 4,
+        quickAmounts: [1, 2],
+        deductsFromStock: !isContainerStock && /^доз|вдох/i.test(rawUnit),
+        stockNote: isContainerStock ? 'Ингалятор остаётся в аптечке' : undefined,
+      });
+    case 'capsule':
+      return finalize({
+        doseUnit: 'капс.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 6,
+        quickAmounts: [1, 2, 3],
+        deductsFromStock: !isContainerStock,
+      });
+    case 'sachet':
+      return finalize({
+        doseUnit: 'пак.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 4,
+        quickAmounts: [1, 2],
+        deductsFromStock: !isContainerStock,
+      });
+    case 'ampoule':
+      return finalize({
+        doseUnit: 'амп.',
+        defaultAmount: 1,
+        step: 1,
+        min: 1,
+        max: 4,
+        quickAmounts: [1, 2],
+        deductsFromStock: !isContainerStock,
+      });
+    case 'infusion':
+    case 'herbs':
+    case 'food_remedy':
+      return finalize({
+        doseUnit: rawUnit && !isContainerStock ? rawUnit : 'порц.',
+        defaultAmount: 1,
+        step: 0.5,
+        min: 0.5,
+        max: 5,
+        quickAmounts: [0.5, 1, 2],
+        deductsFromStock: !isContainerStock,
+        stockNote: isContainerStock ? 'Упаковка остаётся в аптечке' : undefined,
+      });
+    default:
+      return finalize({
+        doseUnit: rawUnit && !isContainerStock ? rawUnit : 'табл.',
+        defaultAmount: 1,
+        step: 0.5,
+        min: 0.5,
+        max: 6,
+        quickAmounts: [0.5, 1, 2],
+        deductsFromStock: !isContainerStock,
+      });
+  }
+}
+
+export function computePrnStockDeduction(
+  med: Pick<Medication, 'form_type' | 'unit'>,
+  doseAmount: number,
+): number {
+  const cfg = getPrnDoseConfig(med);
+  if (!cfg.deductsFromStock) return 0;
+  const clean = Number.isFinite(doseAmount) && doseAmount > 0 ? doseAmount : cfg.defaultAmount;
+  return Number(clean.toFixed(2));
+}

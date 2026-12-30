@@ -1,96 +1,186 @@
 import type { DayPeriod, ScheduledDoseItem } from '../types/models';
 import { parseVoiceVitals, type ParsedVoiceVitals } from './speechMedicalCorrector';
 
-export type ParsedVoiceCommand =
+export type VoiceNavTarget =
+  | 'today'
+  | 'pharmacy'
+  | 'recipes'
+  | 'card'
+  | 'assistant'
+  | 'settings'
+  | 'alarm'
+  | 'quick_add';
+
+export type VoiceCommandIntent =
   | { kind: 'take_period'; period: DayPeriod; label: string }
-  | { kind: 'take_medication'; medicationName: string; doseKey: string }
+  | { kind: 'take_medication'; doseKey: string; medicationName: string }
   | { kind: 'log_vital'; vital: ParsedVoiceVitals }
   | { kind: 'query_schedule'; period?: DayPeriod }
+  | { kind: 'query_stock'; medicationQuery?: string }
+  | { kind: 'navigate'; target: VoiceNavTarget; label: string }
+  | { kind: 'ask_assistant'; question: string }
   | { kind: 'unknown'; raw: string };
 
-const PERIOD_PATTERNS: Array<{ period: DayPeriod; label: string; regex: RegExp }> = [
-  { period: 'morning', label: 'утренние', regex: /утр[аоеуя]|утренн/i },
-  { period: 'day', label: 'дневные', regex: /дн[ёея]|дневн|обед/i },
-  { period: 'evening', label: 'вечерние', regex: /вечер/i },
-  { period: 'night', label: 'ночные', regex: /ноч|перед\s+сном/i },
-];
+function normalize(text: string): string {
+  return (text || '').toLowerCase().replace(/ё/g, 'е').replace(/[?!.,;:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function detectPeriod(low: string): { period: DayPeriod; label: string } | null {
+  if (/утренн|утром|с утра|на завтрак|(?:^|\s)утро(?=\s|$)/.test(low)) {
+    return { period: 'morning', label: 'утренние' };
+  }
+  if (/дневн|днем|в обед|обеденн|(?:^|\s)день(?=\s|$)/.test(low)) {
+    return { period: 'day', label: 'дневные' };
+  }
+  if (/вечерн|вечером|на ужин|к вечеру|(?:^|\s)вечер(?=\s|$)/.test(low)) {
+    return { period: 'evening', label: 'вечерние' };
+  }
+  if (/ночн|на ночь|перед сном|ночью|(?:^|\s)ночь(?=\s|$)/.test(low)) {
+    return { period: 'night', label: 'ночные' };
+  }
+  return null;
+}
+
+const GENERIC_STOCK_WORDS = new Set([
+  'лекарств',
+  'лекарства',
+  'лекарство',
+  'таблеток',
+  'таблетки',
+  'препаратов',
+  'препараты',
+  'в',
+  'аптечке',
+  'аптеке',
+  'дома',
+  'у',
+  'меня',
+  'всего',
+]);
+
+function extractStockMedicationQuery(low: string): string | undefined {
+  const m = low.match(/(?:сколько осталось|остаток|осталось)\s+([а-яa-z0-9-]+)/i);
+  if (!m?.[1]) return undefined;
+  const word = m[1].trim();
+  if (word.length < 3 || GENERIC_STOCK_WORDS.has(word)) return undefined;
+  return word.length >= 6 ? word.slice(0, word.length - 1) : word;
+}
+
+function matchesMedicationName(low: string, medNameRaw: string, innRaw?: string): boolean {
+  const combined = normalize(`${medNameRaw} ${innRaw || ''}`);
+  // Special natural-remedy morphological stems (лён / льна, мёд / мёда, etc.)
+  if (combined.includes('льна') || combined.includes('лен')) {
+    if (/(?:^|\s)(лен|льна|льн[а-я]*)(?=\s|$)/.test(low)) return true;
+  }
+  if (combined.includes('мед')) {
+    if (/(?:^|\s)(мед|меда|медом|меду)(?=\s|$)/.test(low)) return true;
+  }
+
+  const words = normalize(medNameRaw)
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !['семена', 'чай', 'отвар', 'настой', 'капли', 'спрей'].includes(w));
+
+  for (const w of words) {
+    const stem = w.length >= 5 ? w.slice(0, w.length - 1) : w;
+    if (stem.length >= 3 && low.includes(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Interprets natural Russian voice commands spoken on the Today screen:
- * - "Выпил утренние таблетки" / "Принял вечерние"
- * - "Выпил Амлодипин" / "Принял Омепразол"
- * - "Запиши давление 130 на 80 пульс 70" / "Кислород 98" / "Температура 36.8"
- * - "Что мне пить вечером?" / "Какие таблетки остались?"
+ * Universal Russian voice command parser for Today screen.
  */
 export function parseTodayVoiceCommand(
   rawText: string,
-  todaySchedule: ScheduledDoseItem[],
-): ParsedVoiceCommand {
-  const text = rawText.trim();
-  const lower = text.toLowerCase();
-  if (!text) return { kind: 'unknown', raw: '' };
+  schedule: ScheduledDoseItem[],
+): VoiceCommandIntent {
+  const trimmed = (rawText || '').trim();
+  const low = normalize(trimmed);
+  if (!low) return { kind: 'unknown', raw: trimmed };
 
-  // 1. Check query intent ("что пить", "какие таблетки", "расписание")
-  if (/(что|какие|сколько).{0,25}(пить|прин|таблетк|лекарств|остал)|расписани/i.test(lower)) {
-    const matchedPeriod = PERIOD_PATTERNS.find((p) => p.regex.test(lower));
-    return { kind: 'query_schedule', period: matchedPeriod?.period };
+  // 1. Check vitals dictation first (blood pressure, SpO2, temperature)
+  if (/давлен|пульс|кислород|сатурац|spo2|температур|\d{2,3}\s*(на|\/)\s*\d{2,3}/.test(low)) {
+    const vital = parseVoiceVitals(trimmed);
+    if (vital.type !== 'symptom' && vital.value_primary !== undefined) {
+      return { kind: 'log_vital', vital };
+    }
   }
 
-  // 2. Check taking medication intent ("выпил", "принял", "отметь")
-  if (/(выпил|принял|отмет|попил|съел|выпила|приняла)/i.test(lower)) {
-    // Try matching a specific medication or natural remedy name from today's schedule first
-    const normalizedSpoken = lower.replace(/ё/g, 'е');
-    for (const dose of todaySchedule) {
-      const medWords = dose.medication.name
-        .toLowerCase()
-        .replace(/ё/g, 'е')
-        .replace(/[().,]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 3 && !['отвар', 'настой', 'чай', 'капли', 'масло'].includes(w));
+  // 2. Navigation / quick UI actions
+  if (/^(открой|покажи|перейди|зайди|включи|настрой|добавь|создай|запиши новое)/.test(low)) {
+    if (/аптечк/.test(low)) return { kind: 'navigate', target: 'pharmacy', label: 'Аптечка' };
+    if (/курс|рецепт/.test(low)) return { kind: 'navigate', target: 'recipes', label: 'Курсы' };
+    if (/здоров|медкар|анализ|диагноз|график давлен/.test(low)) {
+      return { kind: 'navigate', target: 'card', label: 'Здоровье' };
+    }
+    if (/помощник|чат|советчик/.test(low)) {
+      return { kind: 'navigate', target: 'assistant', label: 'Помощник' };
+    }
+    if (/будильник|сигнал|напоминан/.test(low)) {
+      return { kind: 'navigate', target: 'alarm', label: 'Настройка будильника' };
+    }
+    if (/настройк/.test(low)) {
+      return { kind: 'navigate', target: 'settings', label: 'Настройки' };
+    }
+    if (/лекарств|таблетк|препарат|график|прием/.test(low) && /добав|созда|новое|новый/.test(low)) {
+      return { kind: 'navigate', target: 'quick_add', label: 'Добавить в график приёма' };
+    }
+  }
 
-      const matchedWord = medWords.some((word) => {
-        if (word === 'льна' || word === 'лен') {
-          return /(лен|льн)/.test(normalizedSpoken);
+  // 3. Stock / pharmacy queries BEFORE schedule queries so "Сколько осталось лекарств?" routes cleanly to stock
+  if (/(сколько осталось|заканчива|запас|остаток|купить в аптеке|что докупить|просроч)/.test(low)) {
+    return { kind: 'query_stock', medicationQuery: extractStockMedicationQuery(low) };
+  }
+
+  // 4. Schedule queries ("Что пить утром?", "Что выпить вечером?", "Какие лекарства сегодня?", "Что осталось выпить?")
+  const isQuestionAboutSchedule =
+    /(что|какие|какой|когда|покажи|скажи|напомни|осталось|нужно|надо|расписание|график|ближайш|следующ)/.test(
+      low,
+    ) &&
+    /(пить|выпить|принимать|принять|лекарств|таблетк|прием|утром|с утра|днем|в обед|вечером|на ночь|перед сном|сегодня|сейчас|дальше|расписание|график)/.test(
+      low,
+    );
+
+  const periodHit = detectPeriod(low);
+  const hasTakeVerb = /(выпил|принял|съел|отметь|отметить|выпила|приняла|съела|выпито|принято|капнул|закапал|пшикнул|готово)/.test(
+    low,
+  );
+  const isShortPeriodQuery =
+    Boolean(periodHit) && !hasTakeVerb && low.split(' ').length <= 5;
+
+  if (isQuestionAboutSchedule || isShortPeriodQuery) {
+    return { kind: 'query_schedule', period: periodHit?.period };
+  }
+
+  // 5. Mark whole period taken ("Выпил утренние", "Принял все вечерние таблетки", "Отметь дневные")
+  if (hasTakeVerb && periodHit) {
+    return { kind: 'take_period', period: periodHit.period, label: periodHit.label };
+  }
+
+  // 6. Mark a specific medication from today's schedule (including natural remedies)
+  if (hasTakeVerb || low.length >= 3) {
+    const sorted = [...schedule].sort((a, b) =>
+      a.status === 'taken' && b.status !== 'taken' ? 1 : a.status !== 'taken' && b.status === 'taken' ? -1 : 0,
+    );
+    for (const dose of sorted) {
+      if (matchesMedicationName(low, dose.medication.name, dose.medication.inn)) {
+        if (hasTakeVerb || low.split(' ').length <= 2) {
+          return {
+            kind: 'take_medication',
+            doseKey: dose.key,
+            medicationName: dose.medication.name,
+          };
         }
-        const stem = word.length >= 5 ? word.slice(0, -1) : word;
-        return stem.length >= 3 && normalizedSpoken.includes(stem);
-      });
-
-      if (matchedWord) {
-        return {
-          kind: 'take_medication',
-          medicationName: dose.medication.name,
-          doseKey: dose.key,
-        };
       }
     }
-
-    // Otherwise check period ("выпил утренние / вечерние")
-    const matchedPeriod = PERIOD_PATTERNS.find((p) => p.regex.test(lower));
-    if (matchedPeriod) {
-      return {
-        kind: 'take_period',
-        period: matchedPeriod.period,
-        label: matchedPeriod.label,
-      };
-    }
-
-    // If user just says "выпил таблетку" -> pick next pending dose
-    const nextPending = todaySchedule.find((d) => d.status !== 'taken');
-    if (nextPending) {
-      return {
-        kind: 'take_medication',
-        medicationName: nextPending.medication.name,
-        doseKey: nextPending.key,
-      };
-    }
   }
 
-  // 3. Check vitals dictation (BP, SpO2, temperature)
-  const vital = parseVoiceVitals(text);
-  if (vital.type !== 'symptom' && vital.value_primary !== undefined) {
-    return { kind: 'log_vital', vital };
+  // 7. Universal fallback: treat any meaningful Russian question/request as an assistant inquiry!
+  if (low.length >= 3) {
+    return { kind: 'ask_assistant', question: trimmed };
   }
 
-  return { kind: 'unknown', raw: text };
+  return { kind: 'unknown', raw: trimmed };
 }
