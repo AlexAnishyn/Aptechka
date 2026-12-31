@@ -2,10 +2,12 @@ import type {
   AptetchkaDatabase,
   BoxScanItem,
   ChatMessage,
+  DayPeriod,
   DiagnosisExtractionResult,
   FamilyMember,
   MedicationLookupResult,
   PrescriptionScanResult,
+  ScheduledDoseItem,
 } from '../types/models';
 import { DEMO_BOX_SCAN_RESULT, DEMO_PRESCRIPTION_SCAN_RESULT } from '../data/seedData';
 import {
@@ -13,7 +15,7 @@ import {
   extractDiagnosesOffline,
 } from '../utils/diagnosisExtractor';
 import { detectRedFlags, evaluateFullScheduleSafety } from '../utils/safetyEngine';
-import { getExpiryInfo, MEAL_LABELS, toIsoDate } from '../utils/scheduleEngine';
+import { buildDailySchedule, getExpiryInfo, MEAL_LABELS, PERIOD_LABELS, toIsoDate } from '../utils/scheduleEngine';
 import { answerOfflineAssistant } from '../utils/offlineAiEngine';
 import { isRunningInNativeApk } from '../utils/nativeBridge';
 import {
@@ -28,8 +30,26 @@ import {
   type InferredConditionCandidate,
 } from '../utils/healthProfileInference';
 
+const ENV_API_BASE_URL =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+  '';
+
+function getEffectiveApiBaseUrl(apiBaseUrl?: string): string {
+  return (apiBaseUrl || ENV_API_BASE_URL || '').trim().replace(/\/+$/, '');
+}
+
+function isJsonResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+function cleanAssistantMarkdown(text: string): string {
+  return text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^\s*#{1,4}\s+/gm, '').trim();
+}
+
 export function resolveApiUrl(path: string, apiBaseUrl?: string): string {
-  const base = (apiBaseUrl || '').trim().replace(/\/+$/, '');
+  const base = getEffectiveApiBaseUrl(apiBaseUrl);
   if (base) {
     return `${base}${path}`;
   }
@@ -40,7 +60,7 @@ export function canReachBackend(apiBaseUrl?: string): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
-  if (isRunningInNativeApk() && !(apiBaseUrl || '').trim()) {
+  if (isRunningInNativeApk() && !getEffectiveApiBaseUrl(apiBaseUrl)) {
     return false;
   }
   return true;
@@ -51,12 +71,12 @@ export async function checkAiHealth(apiBaseUrl?: string): Promise<{
   model?: string;
   isApkWithoutServer?: boolean;
 }> {
-  if (isRunningInNativeApk() && !(apiBaseUrl || '').trim()) {
+  if (isRunningInNativeApk() && !getEffectiveApiBaseUrl(apiBaseUrl)) {
     return { available: false, isApkWithoutServer: true };
   }
   try {
     const res = await fetch(resolveApiUrl('/api/ai/health', apiBaseUrl));
-    if (!res.ok) return { available: false };
+    if (!res.ok || !isJsonResponse(res)) return { available: false };
     return await res.json();
   } catch {
     return { available: false };
@@ -273,8 +293,43 @@ function buildContextSummary(db: AptetchkaDatabase, activeMember?: FamilyMember)
     .filter(Boolean)
     .join('; ');
 
+  const now = new Date();
+  const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const memberLogs = db.intake_logs.filter((l) => !l.member_id || l.member_id === memberId);
+  const todaySchedule = buildDailySchedule(activeCourses, db.medications, memberLogs, today);
+  const takenToday = todaySchedule.filter((d) => d.status === 'taken');
+  const pendingToday = todaySchedule.filter((d) => d.status !== 'taken');
+
+  const todayScheduleLines = todaySchedule.map((d) => {
+    const stateLabel =
+      d.status === 'taken'
+        ? 'ВЫПИТО'
+        : d.status === 'snoozed' && d.log?.snoozed_until
+          ? `ОТЛОЖЕНО до ${d.log.snoozed_until}`
+          : 'ОСТАЛОСЬ ПРИНЯТЬ';
+    return `- ${d.time} (${PERIOD_LABELS[d.period].title}): ${d.medication.name} — ${d.course.dose_text} [${stateLabel}]`;
+  });
+
+  const recentVitals = db.health_diary
+    .filter((d) => !d.member_id || d.member_id === memberId)
+    .slice(0, 6)
+    .map((d) => {
+      const dateShort = d.recorded_at.slice(0, 16).replace('T', ' ');
+      if (d.type === 'bp') {
+        return `- ${dateShort}: давление ${d.value_primary}/${d.value_secondary ?? '—'}${d.pulse ? `, пульс ${d.pulse}` : ''}`;
+      }
+      if (d.type === 'spo2') return `- ${dateShort}: кислород (SpO2) ${d.value_primary}%`;
+      if (d.type === 'temp') return `- ${dateShort}: температура ${d.value_primary} °C`;
+      return `- ${dateShort}: самочувствие — ${d.note}`;
+    });
+
   return [
+    `Текущая дата и время: ${today} ${currentTimeStr}`,
     profileLine ? `Личный профиль пользователя: ${profileLine}` : 'Личный профиль пока не заполнен',
+    `Сегодняшний статус приёмов (выпито ${takenToday.length} из ${todaySchedule.length}, осталось принять ${pendingToday.length}):\n${
+      todayScheduleLines.length ? todayScheduleLines.join('\n') : 'На сегодня приёмов не запланировано'
+    }`,
+    `Недавние замеры и дневник здоровья:\n${recentVitals.length ? recentVitals.join('\n') : 'Замеров пока нет'}`,
     `Особенности здоровья и наблюдения:\n${conditionLines.length ? conditionLines.join('\n') : 'Не указаны'}`,
     `Активное расписание лекарств:\n${drugCourseLines.length ? drugCourseLines.join('\n') : 'Нет активных лекарств'}`,
     `Народные средства, напитки и привычки в расписании:\n${naturalCourseLines.length ? naturalCourseLines.join('\n') : 'Не добавлены'}`,
@@ -308,6 +363,8 @@ export async function askMedicalAssistant(
 
   try {
     const context = buildContextSummary(db, activeMember);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
     const res = await fetch(resolveApiUrl('/api/ai/chat', db.settings.api_base_url), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -316,22 +373,20 @@ export async function askMedicalAssistant(
         context,
         history: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
       }),
+      signal: controller.signal,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      // Seamless fallback to offline Russian pharmacopoeia if server unavailable
-      if (res.status === 503) {
-        const offline = answerOfflineAssistant(question, db, activeMember);
-        return { ...offline, isEmergency: false, usedOffline: true };
-      }
-      throw new Error(data.error || 'Не удалось получить ответ от помощника');
+    clearTimeout(timer);
+    if (!res.ok || !isJsonResponse(res)) {
+      const offline = answerOfflineAssistant(question, db, activeMember);
+      return { ...offline, isEmergency: false, usedOffline: true };
     }
+    const data = await res.json();
 
-    const answerText = String(data.answer || '');
+    const answerText = cleanAssistantMarkdown(String(data.answer || ''));
     const hasWarning = /внимание|осторожно|нельзя|противопоказ|103|112|дубл/i.test(answerText);
 
     return {
-      answer: answerText,
+      answer: answerText || 'Не удалось сформировать ответ. Попробуйте переформулировать вопрос.',
       hasWarning,
       isEmergency: false,
       usedOffline: false,
@@ -341,6 +396,140 @@ export async function askMedicalAssistant(
     const offline = answerOfflineAssistant(question, db, activeMember);
     return { ...offline, isEmergency: false, usedOffline: true };
   }
+}
+
+export interface AiVoiceAssistantResult {
+  action: 'none' | 'take_dose' | 'take_period' | 'snooze_dose' | 'prn_take' | 'log_vital' | 'navigate';
+  dose_key?: string;
+  period?: DayPeriod;
+  medication_id?: string;
+  dose_amount?: number;
+  vital?: {
+    type: 'bp' | 'spo2' | 'temp';
+    value_primary: number;
+    value_secondary?: number;
+    pulse?: number;
+  };
+  nav_target?: 'today' | 'pharmacy' | 'recipes' | 'card' | 'assistant' | 'settings' | 'alarm' | 'quick_add';
+  title: string;
+  answer: string;
+  spoken_answer: string;
+  has_warning: boolean;
+  isEmergency?: boolean;
+  usedOffline?: boolean;
+}
+
+export async function interpretVoiceCommandWithAi(params: {
+  transcript: string;
+  schedule: ScheduledDoseItem[];
+  db: AptetchkaDatabase;
+  activeMember?: FamilyMember;
+}): Promise<AiVoiceAssistantResult> {
+  const { transcript, schedule, db, activeMember } = params;
+  const redFlags = detectRedFlags(transcript);
+  if (redFlags.isEmergency) {
+    const emergencyText = `В вашем сообщении описаны тревожные признаки (${redFlags.reasons.join(', ')}). Пожалуйста, немедленно позвоните в скорую помощь по номеру 103 или 112 и сообщите близким.`;
+    return {
+      action: 'none',
+      title: 'Срочное предупреждение',
+      answer: emergencyText,
+      spoken_answer: emergencyText,
+      has_warning: true,
+      isEmergency: true,
+      usedOffline: false,
+    };
+  }
+
+  if (!canReachBackend(db.settings.api_base_url)) {
+    const offline = answerOfflineAssistant(transcript, db, activeMember);
+    return {
+      action: 'none',
+      title: 'Ответ помощника',
+      answer: offline.answer,
+      spoken_answer: offline.answer.split('\n').slice(0, 2).join(' '),
+      has_warning: offline.hasWarning,
+      usedOffline: true,
+    };
+  }
+
+  try {
+    const now = new Date();
+    const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const todaySchedule = schedule.map((d) => ({
+      key: d.key,
+      time: d.time,
+      period: d.period,
+      status: d.status,
+      snoozed_until: d.log?.snoozed_until || '',
+      medication_name: d.medication.name,
+      inn: d.medication.inn,
+      dose_text: d.course.dose_text,
+      indications: d.medication.indications,
+    }));
+    const pharmacyMeds = db.medications
+      .filter((m) => m.in_pharmacy !== false)
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        inn: m.inn,
+        dosage: m.dosage,
+        quantity_current: m.quantity_current,
+        unit: m.unit,
+        indications: m.indications,
+      }));
+    const contextSummary = buildContextSummary(db, activeMember);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(resolveApiUrl('/api/ai/voice-assistant', db.settings.api_base_url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        transcript,
+        currentTime,
+        todaySchedule,
+        pharmacyMeds,
+        contextSummary,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok && isJsonResponse(res)) {
+      const data = (await res.json()) as Partial<AiVoiceAssistantResult>;
+      const answer = cleanAssistantMarkdown(String(data.answer || ''));
+      const spoken = cleanAssistantMarkdown(String(data.spoken_answer || '')) || answer.split('\n')[0] || '';
+      if (answer) {
+        return {
+          action: data.action || 'none',
+          dose_key: data.dose_key,
+          period: data.period,
+          medication_id: data.medication_id,
+          dose_amount: data.dose_amount,
+          vital: data.vital,
+          nav_target: data.nav_target,
+          title: cleanAssistantMarkdown(String(data.title || 'Ответ помощника')),
+          answer,
+          spoken_answer: spoken,
+          has_warning: Boolean(data.has_warning),
+          usedOffline: false,
+        };
+      }
+    }
+  } catch {
+    // Fall through to chat/offline fallback
+  }
+
+  const fallback = await askMedicalAssistant(transcript, db, db.chat_messages, activeMember);
+  return {
+    action: 'none',
+    title: fallback.isEmergency ? 'Важное предупреждение' : 'Ответ помощника',
+    answer: fallback.answer,
+    spoken_answer: fallback.answer.split('\n').slice(0, 2).join(' '),
+    has_warning: fallback.hasWarning,
+    isEmergency: fallback.isEmergency,
+    usedOffline: fallback.usedOffline,
+  };
 }
 
 export async function sendCareTelegramAlert(params: {

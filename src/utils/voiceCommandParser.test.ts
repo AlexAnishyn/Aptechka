@@ -151,3 +151,40 @@ test('parseTodayVoiceCommand matches natural remedies like Семена льна
     doseKey: 'c-garlic__2026-12-26__19:00',
   });
 });
+
+test('parseTodayVoiceCommand routes remaining-intake questions to query_schedule, NOT stock', () => {
+  assert.deepEqual(parseTodayVoiceCommand('Сколько осталось принять?', todaySchedule), {
+    kind: 'query_schedule',
+    period: undefined,
+  });
+
+  assert.deepEqual(parseTodayVoiceCommand('Сколько осталось выпить сегодня', todaySchedule), {
+    kind: 'query_schedule',
+    period: undefined,
+  });
+
+  assert.deepEqual(parseTodayVoiceCommand('Сколько таблеток осталось принять вечером?', todaySchedule), {
+    kind: 'query_schedule',
+    period: 'evening',
+  });
+
+  assert.deepEqual(parseTodayVoiceCommand('Что осталось выпить на сегодня?', todaySchedule), {
+    kind: 'query_schedule',
+    period: undefined,
+  });
+});
+
+test('parseTodayVoiceCommand handles snooze commands and routes symptoms & general questions to assistant', () => {
+  const snooze = parseTodayVoiceCommand('Отложи Амлодипин на 15 минут', todaySchedule);
+  assert.deepEqual(snooze, {
+    kind: 'snooze_medication',
+    medicationName: 'Амлодипин',
+    doseKey: 'c-aml__2026-12-26__08:30',
+  });
+
+  const symptomQ = parseTodayVoiceCommand('Что выпить от головной боли?', todaySchedule);
+  assert.equal(symptomQ.kind, 'ask_assistant');
+
+  const generalQ = parseTodayVoiceCommand('Сколько минут варить гречку?', todaySchedule);
+  assert.equal(generalQ.kind, 'ask_assistant');
+});

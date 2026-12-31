@@ -1,6 +1,6 @@
 import type { AptetchkaDatabase, FamilyMember, Medication } from '../types/models';
 import { evaluateFullScheduleSafety, evaluateMedicationSafety } from './safetyEngine';
-import { getExpiryInfo, toIsoDate } from './scheduleEngine';
+import { buildDailySchedule, getExpiryInfo, toIsoDate } from './scheduleEngine';
 import { correctMedicalSpeech } from './speechMedicalCorrector';
 
 const HYPOTHETICAL_NATURAL_MATCHERS: Array<{
@@ -218,6 +218,38 @@ export function answerOfflineAssistant(
     member: activeMember,
   });
   const memberName = activeMember?.name || db.profile.name || 'вы';
+
+  // 0. Live today's schedule status ("сколько осталось принять / выпить", "что осталось на сегодня")
+  if (
+    /(осталось|остается|ближайш|следующ|сколько).*(принять|выпить|пить|прием|сегодня|вечером|утром|днем|ночью)/.test(
+      q,
+    ) &&
+    !/аптечк|аптек|упаковк|запас/.test(q)
+  ) {
+    const memberLogs = db.intake_logs.filter((l) => !l.member_id || l.member_id === memberId);
+    const todaySchedule = buildDailySchedule(memberCourses, db.medications, memberLogs, today);
+    const pending = todaySchedule.filter((d) => d.status !== 'taken');
+    const takenCount = todaySchedule.length - pending.length;
+    if (todaySchedule.length === 0) {
+      return {
+        answer: 'На сегодня приёмов в расписании не запланировано.',
+        hasWarning: false,
+      };
+    }
+    if (pending.length === 0) {
+      return {
+        answer: `На сегодня всё выполнено: выпито ${takenCount} из ${todaySchedule.length}. Невыпитых приёмов не осталось.`,
+        hasWarning: false,
+      };
+    }
+    const list = pending
+      .map((d) => `• ${d.log?.snoozed_until || d.time} — ${d.medication.name} (${d.course.dose_text})`)
+      .join('\n');
+    return {
+      answer: `Сегодня выпито ${takenCount} из ${todaySchedule.length}. Осталось принять (${pending.length}):\n${list}`,
+      hasWarning: false,
+    };
+  }
 
   // 1. Specific drug lookup in local Russian encyclopedia
   const matchedEncyclopedia = OFFLINE_DRUG_ENCYCLOPEDIA.find((entry) =>

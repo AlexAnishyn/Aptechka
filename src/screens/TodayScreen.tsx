@@ -55,10 +55,11 @@ import {
   speakRussian,
   startRussianVoiceInput,
   stopSpeaking,
+  unlockAudioOnGesture,
 } from '../utils/voiceUtils';
 import { evaluateDailyLimit } from '../utils/dailyLimitEngine';
 import { parseTodayVoiceCommand } from '../utils/voiceCommandParser';
-import { askMedicalAssistant } from '../services/aiClient';
+import { interpretVoiceCommandWithAi } from '../services/aiClient';
 import { buildDoseCareTips } from '../utils/doseTips';
 import type { EmergencyCountryInfo } from '../utils/emergencyGeo';
 
@@ -129,9 +130,9 @@ const PERIOD_STYLES: Record<
 };
 
 const QUICK_VOICE_EXAMPLES = [
+  'Сколько осталось принять?',
   'Выпил утренние',
   'Что пить вечером?',
-  'Сколько осталось лекарств?',
   'Давление 130 на 80',
 ];
 
@@ -364,6 +365,17 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       }
     }
 
+    if (parsed.kind === 'snooze_medication') {
+      const dose = schedule.find((d) => d.key === parsed.doseKey);
+      if (dose && dose.status !== 'taken') {
+        onSnoozeDose(dose);
+        const msg = `Отложил напоминание по препарату ${dose.medication.name} на 15 минут.`;
+        setVoiceCard({ heard: cleanCmd, title: 'Приём отложен', answer: msg, tone: 'ok' });
+        speakFeedback(msg);
+        return;
+      }
+    }
+
     if (parsed.kind === 'log_vital' && parsed.vital.value_primary !== undefined) {
       const v = parsed.vital;
       const primaryValue = parsed.vital.value_primary;
@@ -516,25 +528,74 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       return;
     }
 
-    // Universal fallback: ask assistant with full context of medications, schedule & health profile
+    // Universal intelligent voice assistant: executes natural voice actions AND answers any question (health or general)
     setVoiceLoading(true);
     setVoiceCard({
       heard: cleanCmd,
-      title: 'Подбираю ответ по вашей аптечке...',
-      answer: 'Проверяю расписание, запасы и совместимость препаратов.',
+      title: 'Готовлю ответ...',
+      answer: 'Обрабатываю ваш запрос.',
       tone: 'ok',
     });
     try {
-      const res = await askMedicalAssistant(cleanCmd, db, db.chat_messages, activeMember);
+      const res = await interpretVoiceCommandWithAi({
+        transcript: cleanCmd,
+        schedule,
+        db,
+        activeMember,
+      });
+
+      // Execute any app action returned by the voice assistant
+      if (res.action === 'take_dose' && res.dose_key) {
+        const dose = schedule.find((d) => d.key === res.dose_key && d.status !== 'taken');
+        if (dose) onTakeDose(dose);
+      } else if (res.action === 'take_period' && res.period) {
+        const pendingInPeriod = grouped[res.period].filter((d) => d.status !== 'taken');
+        if (pendingInPeriod.length > 0) onTakePeriod(pendingInPeriod);
+      } else if (res.action === 'snooze_dose' && res.dose_key) {
+        const dose = schedule.find((d) => d.key === res.dose_key && d.status !== 'taken');
+        if (dose) onSnoozeDose(dose);
+      } else if (res.action === 'prn_take' && res.medication_id) {
+        const med = pharmacyMeds.find((m) => m.id === res.medication_id);
+        if (med) {
+          const cfg = getPrnDoseConfig(med);
+          const amt =
+            typeof res.dose_amount === 'number' && res.dose_amount > 0
+              ? res.dose_amount
+              : cfg.defaultAmount;
+          onRecordPrnIntake(med.id, amt, cfg.doseUnit);
+        }
+      } else if (res.action === 'log_vital' && res.vital && typeof res.vital.value_primary === 'number') {
+        onAddDiaryEntry({
+          member_id: activeMember.id,
+          type: res.vital.type,
+          value_primary: res.vital.value_primary,
+          value_secondary: res.vital.value_secondary,
+          pulse: res.vital.pulse,
+          note: 'Записано голосовой командой',
+          recorded_at: new Date().toISOString(),
+        });
+      } else if (res.action === 'navigate' && res.nav_target) {
+        if (res.nav_target === 'settings') onOpenSettings?.();
+        else if (res.nav_target === 'alarm') onOpenAlarmSettings();
+        else if (res.nav_target === 'quick_add') onOpenQuickAdd();
+        else onNavigateTab?.(res.nav_target);
+      }
+
+      const showAssistantLink = res.action === 'none';
       setVoiceCard({
         heard: cleanCmd,
-        title: res.isEmergency ? 'Важное предупреждение' : 'Ответ по вашей аптечке',
+        title: res.isEmergency ? 'Важное предупреждение' : res.title || 'Ответ помощника',
         answer: res.answer,
-        tone: res.hasWarning || res.isEmergency ? 'warn' : 'ok',
-        navTab: 'assistant',
-        navLabel: 'Продолжить в Помощнике',
+        tone: res.has_warning || res.isEmergency ? 'warn' : 'ok',
+        navTab: res.action === 'log_vital' ? 'card' : showAssistantLink ? 'assistant' : undefined,
+        navLabel:
+          res.action === 'log_vital'
+            ? 'Открыть «Здоровье»'
+            : showAssistantLink
+              ? 'Продолжить в Помощнике'
+              : undefined,
       });
-      speakFeedback(res.answer.split('\n').slice(0, 2).join(' '));
+      speakFeedback(res.spoken_answer || res.answer.split('\n').slice(0, 2).join(' '));
     } catch {
       setVoiceCard({
         heard: cleanCmd,
@@ -550,6 +611,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   };
 
   const handleStartVoiceCommand = () => {
+    unlockAudioOnGesture();
     if (voiceListening) {
       stopVoiceRef.current?.();
       stopVoiceRef.current = null;
@@ -1104,7 +1166,10 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                 <button
                   key={cmd}
                   type="button"
-                  onClick={() => executeVoiceCommand(cmd)}
+                  onClick={() => {
+                    unlockAudioOnGesture();
+                    executeVoiceCommand(cmd);
+                  }}
                   className="min-h-[34px] px-3 rounded-xl bg-[var(--bg-surface-muted)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-soft)] text-xs font-semibold text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   «{cmd}»

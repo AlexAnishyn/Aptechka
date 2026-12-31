@@ -48,6 +48,9 @@ const audioAi =
       })
     : null;
 
+// Fast free-tier Gemini model (~0.8-1.2s response time instead of 60-150s)
+const FAST_AI_MODEL = 'gemini-3.5-flash-lite';
+
 function stripDataUrlPrefix(dataUrl: string): { mimeType: string; base64: string } {
   const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (match) {
@@ -271,7 +274,7 @@ app.get('/api/ai/health', (_req, res) => {
   const ai = getAiClient();
   res.json({
     available: Boolean(ai),
-    model: 'gemini-helium',
+    model: FAST_AI_MODEL,
   });
 });
 
@@ -358,7 +361,7 @@ app.post('/api/ai/scan-box', async (req, res) => {
     });
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: FAST_AI_MODEL,
       input: inputParts,
       system_instruction:
         `${CLINICAL_EXPERT_BASE} Твоя задача — точно распознать лекарство или натуральное/травяное средство на упаковке/блистере, указать корректное МНН (на русском и латыни), реальную форму выпуска, список доступных форм выпуска (available_forms), дозировку и клинически точную, но простую памятку из 4 блоков.`,
@@ -398,7 +401,7 @@ app.post('/api/ai/scan-prescription', async (req, res) => {
 
     const { mimeType, base64 } = stripDataUrlPrefix(image);
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: FAST_AI_MODEL,
       input: [
         { type: 'image', mime_type: mimeType, data: base64 },
         {
@@ -456,16 +459,17 @@ app.post('/api/ai/chat', async (req, res) => {
     }Вопрос пациента: ${question}`;
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: FAST_AI_MODEL,
       input: prompt,
       system_instruction:
-        `${CLINICAL_EXPERT_BASE}\nЖЁСТКИЕ КЛИНИЧЕСКИЕ ПРАВИЛА:\n` +
-        '1. Давай глубокие, точные и научно обоснованные медицинские и фармакологические консультации, но не ставь окончательный диагноз без очного осмотра и не отменяй самостоятельно базовые назначения лечащего врача.\n' +
-        '2. Отвечай структурированно, короткими понятными абзацами, уважительным и спокойным русским языком, БЕЗ ЭМОДЗИ.\n' +
-        '3. Всегда анализируй полную картину пациента: все лекарства в домашней аптечке (с их МНН), активное расписание (включая народные средства, фитотерапию, чай с мёдом, чеснок, имбирь, семена льна, БАДы и точное время приёма), возраст/пол/вес, диагнозы из раздела «Здоровье» и аллергии.\n' +
-        '4. Проверяй межлекарственные взаимодействия, дублирование действующих веществ, влияние народных средств, напитков и еды на всасывание и метаболизм препаратов (например, грейпфрут со статинами/амлодипином, зверобой, мёд при диабете, интервал между сорбентами/льна и таблетками), предлагай безопасный интервал приёма.\n' +
-        '5. При красных флагах (боль или сдавливание в груди, одышка, отёк лица/горла, давление выше 180/110, внезапная слабость или онемение, потеря сознания) первым предложением чётко рекомендуй срочно вызвать скорую помощь (112 / 103).',
-      generation_config: { thinking_level: 'low' },
+        `${CLINICAL_EXPERT_BASE}\n` +
+        'ГЛАВНЫЕ ПРАВИЛА ПОМОЩНИКА:\n' +
+        '1. ТЫ ОТВЕЧАЕШЬ НА АБСОЛЮТНО ЛЮБЫЕ ВОПРОСЫ ПОЛЬЗОВАТЕЛЯ: бытовые, кулинарные, научные, исторические, технические, математические, повседневные советы, объяснения понятий — так же свободно, точно и дружелюбно, как универсальный умный помощник. На немедицинские вопросы отвечай прямо и по делу, БЕЗ навязанных фраз про «обратитесь к врачу».\n' +
+        '2. В вопросах медицины, здоровья, лекарств, анализов, симптомов, расписания и домашней аптечки ты остаёшься глубоким врачом-экспертом и клиническим фармакологом: давай точные, научно обоснованные, практичные ответы, но не отменяй самостоятельно базовую терапию врача и не ставь окончательный диагноз без очного осмотра.\n' +
+        '3. Всегда внимательно проверяй переданный живой контекст пользователя: текущее время, сколько приёмов уже выпито и сколько осталось на сегодня, активные курсы (включая народные средства и напитки), домашнюю аптечку (остатки и сроки годности), профиль (возраст, пол, вес, особенности здоровья, аллергии) и недавние замеры давления/пульса/температуры.\n' +
+        '4. Проверяй межлекарственные взаимодействия, дублирование МНН, влияние еды, напитков и трав на всасывание препаратов и предлагай безопасный интервал приёма.\n' +
+        '5. При красных флагах (боль или сдавливание в груди, одышка, отёк лица/горла, давление выше 180/110, внезапная слабость/онемение, потеря сознания) первым предложением чётко рекомендуй срочно вызвать скорую помощь (103 / 112).\n' +
+        '6. Отвечай спокойным, ясным, живым русским языком, короткими абзацами, БЕЗ ЭМОДЗИ, БЕЗ markdown-звёздочек (**) и НИКОГДА не упоминай слова «ИИ», «искусственный интеллект», «нейросеть», «алгоритм» или «языковая модель».',
       store: false,
     });
 
@@ -473,6 +477,111 @@ app.post('/api/ai/chat', async (req, res) => {
     res.json({ answer });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Ошибка обращения к помощнику';
+    res.status(502).json({ error: message });
+  }
+});
+
+const VOICE_ASSISTANT_SCHEMA = {
+  type: 'object',
+  properties: {
+    action: {
+      type: 'string',
+      enum: ['none', 'take_dose', 'take_period', 'snooze_dose', 'prn_take', 'log_vital', 'navigate'],
+    },
+    dose_key: { type: 'string' },
+    period: { type: 'string', enum: ['morning', 'day', 'evening', 'night'] },
+    medication_id: { type: 'string' },
+    dose_amount: { type: 'number' },
+    vital: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['bp', 'spo2', 'temp'] },
+        value_primary: { type: 'number' },
+        value_secondary: { type: 'number' },
+        pulse: { type: 'number' },
+      },
+      required: ['type', 'value_primary'],
+    },
+    nav_target: {
+      type: 'string',
+      enum: ['today', 'pharmacy', 'recipes', 'card', 'assistant', 'settings', 'alarm', 'quick_add'],
+    },
+    title: { type: 'string', description: 'Короткий заголовок карточки ответа (2-5 слов, без эмодзи)' },
+    answer: { type: 'string', description: 'Понятный полный ответ на русском для экрана (без эмодзи и без markdown-звёздочек)' },
+    spoken_answer: { type: 'string', description: 'Краткая естественная фраза на русском для озвучки голосом (1-3 предложения, без списков и символов)' },
+    has_warning: { type: 'boolean' },
+  },
+  required: ['action', 'title', 'answer', 'spoken_answer', 'has_warning'],
+};
+
+app.post('/api/ai/voice-assistant', async (req, res) => {
+  const ai = getAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Голосовой помощник временно недоступен.',
+      code: 'AI_UNAVAILABLE',
+    });
+    return;
+  }
+
+  try {
+    const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript.trim().slice(0, 600) : '';
+    const currentTime = typeof req.body?.currentTime === 'string' ? req.body.currentTime.trim() : '';
+    const todaySchedule = Array.isArray(req.body?.todaySchedule) ? req.body.todaySchedule.slice(0, 40) : [];
+    const pharmacyMeds = Array.isArray(req.body?.pharmacyMeds) ? req.body.pharmacyMeds.slice(0, 60) : [];
+    const contextSummary = typeof req.body?.contextSummary === 'string' ? req.body.contextSummary.slice(0, 6000) : '';
+
+    if (!transcript) {
+      res.status(400).json({ error: 'Пустая голосовая фраза.' });
+      return;
+    }
+
+    const prompt = `Текущее локальное время: ${currentTime || 'не указано'}
+
+Сегодняшний график приёма (JSON):
+${JSON.stringify(todaySchedule)}
+
+Домашняя аптечка (JSON):
+${JSON.stringify(pharmacyMeds)}
+
+Полный контекст пользователя:
+${contextSummary}
+
+Голосовая фраза пользователя: «${transcript}»`;
+
+    const interaction = await ai.interactions.create({
+      model: FAST_AI_MODEL,
+      input: prompt,
+      system_instruction:
+        `${CLINICAL_EXPERT_BASE}\n` +
+        'Ты голосовой помощник приложения Aptechka. Ты одновременно:\n' +
+        'А) ВЫПОЛНЯЕШЬ ГОЛОСОВЫЕ КОМАНДЫ В ПРИЛОЖЕНИИ (возвращая точный action и ID из переданного JSON):\n' +
+        '- Если пользователь говорит, что принял/выпил/съел/закапал конкретное лекарство из сегодняшнего графика (в том числе по описанию, например «выпил таблетку от давления» -> найди соответствующий непринятый препарат в todaySchedule), верни action="take_dose" и точный dose_key из todaySchedule.\n' +
+        '- Если пользователь говорит, что принял все утренние/дневные/вечерние/ночные приёмы, верни action="take_period" и period ("morning"|"day"|"evening"|"night").\n' +
+        '- Если пользователь просит отложить/перенести/напомнить позже по конкретному препарату, верни action="snooze_dose" и точный dose_key из todaySchedule.\n' +
+        '- Если пользователь говорит, что выпил/принял лекарство из аптечки вне расписания (например «выпил 2 таблетки парацетамола», «пшикнул називин 2 раза»), верни action="prn_take", точный medication_id из pharmacyMeds и dose_amount (число).\n' +
+        '- Если пользователь диктует показатели здоровья (давление, пульс, кислород/сатурация, температура), верни action="log_vital" и заполненный объект vital.\n' +
+        '- Если пользователь просит открыть раздел (аптечка, курсы, здоровье, помощник, настройки, будильник, добавить лекарство), верни action="navigate" и nav_target.\n' +
+        'Б) ТОЧНО ОТВЕЧАЕШЬ НА ВОПРОСЫ О РАСПИСАНИИ И АПТЕЧКЕ (action="none"):\n' +
+        '- Если спрашивают «сколько осталось принять / выпить / что ещё на сегодня / ближайший приём», посчитай СТРОГО по todaySchedule записи со status !== "taken", назови точное количество, препараты и время!\n' +
+        '- Если спрашивают про остатки/запасы/просроченные в аптечке, проверь pharmacyMeds.\n' +
+        'В) ОТВЕЧАЕШЬ НА АБСОЛЮТНО ЛЮБЫЕ ВОПРОСЫ (action="none"):\n' +
+        '- Бытовые, кулинарные, научные, исторические, арифметические, житейские — отвечай точно, по делу и дружелюбно БЕЗ навязанных медицинских оговорок.\n' +
+        '- Медицинские, про симптомы, совместимость, питание, лекарства — отвечай как первоклассный врач и клинический фармаколог с учётом всего контекста пациента.\n' +
+        'ФОРМАТ: Строго JSON по схеме. Без эмодзи, без markdown-звёздочек (**), без слов «ИИ/нейросеть/алгоритм». Поле spoken_answer сделай коротким и естественным для прослушивания вслух.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: VOICE_ASSISTANT_SCHEMA,
+      },
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim() || '{}';
+    const parsed = JSON.parse(raw);
+    res.json(parsed);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка обработки голосовой команды';
     res.status(502).json({ error: message });
   }
 });
@@ -607,7 +716,7 @@ app.post('/api/ai/extract-diagnoses', async (req, res) => {
     });
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: FAST_AI_MODEL,
       input: inputParts,
       system_instruction:
         `${CLINICAL_EXPERT_BASE} Ты мастер клинического кодирования МКБ-10 и расшифровки устной диктовки пациентов. Всегда восстанавливай правильные медицинские термины даже при сильных фонетических искажениях, опечатках или разговорных описаниях, но не выдумывай болезни, которых нет в исходном сообщении.`,
@@ -928,7 +1037,7 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
   if (ai) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: FAST_AI_MODEL,
         input: `Пользователь ввёл запрос для добавления в домашнюю аптечку: «${query}». Это может быть: (а) торговое или МНН название лекарства (возможно с опечаткой), (б) спортивная добавка или БАД (креатин, омега-3, коллаген, витамины), (в) народное/травяное средство или напиток (например: чай с мёдом, ромашка, семена льна, шиповник, чеснок), либо (г) описание по смыслу/симптому (например: «от головы», «от кашля», «от изжоги», «успокоительное на ночь», «от насморка»).
 1. Если введено описание по смыслу — подбери наиболее стандартное, безопасное и популярное средство, запиши его понятное название в поле name и поставь matched_by_meaning = true. Если введено название лекарства, добавки или народного средства — нормализуй написание (исправь опечатки) в name и поставь matched_by_meaning = false.
 2. Определи категорию (medication или natural_remedy), основную форму выпуска (form_type) и ОБЯЗАТЕЛЬНО перечисли все реальные доступные формы выпуска этого средства в available_forms (2–5 вариантов).
@@ -940,7 +1049,6 @@ app.post('/api/ai/lookup-medication', async (req, res) => {
           mime_type: 'application/json',
           schema: MEDICATION_LOOKUP_SCHEMA,
         },
-        generation_config: { thinking_level: 'minimal' },
         store: false,
       });
 
@@ -1019,7 +1127,7 @@ app.post('/api/ai/infer-health-profile', async (req, res) => {
     }
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: FAST_AI_MODEL,
       input: `Проанализируй активные курсы приёма и показатели здоровья пользователя, чтобы аккуратно дополнить его медицинскую карту (вкладку «Здоровье»).
 
 Профиль пользователя:
@@ -1048,7 +1156,6 @@ ${diarySummary || 'Нет записей'}
         mime_type: 'application/json',
         schema: HEALTH_PROFILE_INFERENCE_SCHEMA,
       },
-      generation_config: { thinking_level: 'low' },
       store: false,
     });
 
@@ -1341,9 +1448,8 @@ async function buildMedicationPhotoPrompt(params: {
   if (ai) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: FAST_AI_MODEL,
         input: `Write ONE short English studio product photography prompt (max 32 words) depicting realistic European pharmacy packaging for "${params.name}" (${params.dosage || 'standard dose'}, INN: ${params.inn || 'N/A'}, form: ${params.formType}). Specify authentic recognizable vibrant saturated box colors, packaging shape, and pill/bottle visual. No quotes, no markdown, English only.`,
-        generation_config: { thinking_level: 'minimal' },
         store: false,
       });
       const refined = (interaction.output_text || '').replace(/[\r\n"`*]+/g, ' ').trim();
@@ -1530,7 +1636,7 @@ app.post('/api/medications/image', async (req, res) => {
   if (ai) {
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: FAST_AI_MODEL,
         input: `Подбери яркие, сочные, насыщенные фирменные цвета реальной аптечной упаковки для препарата «${name}» (${dosage}, МНН: ${inn || 'не указано'}). Верни JSON: primaryColor (насыщенный яркий HEX цвет коробки), accentColor (сочный контрастный HEX цвет полосы), subtitle (короткая подпись до 20 символов на русском).`,
         response_format: {
           type: 'text',
@@ -1545,7 +1651,6 @@ app.post('/api/medications/image', async (req, res) => {
             required: ['primaryColor', 'accentColor', 'subtitle'],
           },
         },
-        generation_config: { thinking_level: 'minimal' },
         store: false,
       });
       const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<typeof aiPalette>;

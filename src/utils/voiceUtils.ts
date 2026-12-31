@@ -179,8 +179,26 @@ export function buildDoseVoiceAnnouncement(params: {
   return `Время приёма ${params.time}. Примите ${params.doseText} препарата ${params.name}. Это ${visualDesc}. Принимать ${mealText}.`;
 }
 
-// Persistent playback handles & shared AudioContext (unlocked synchronously on user click)
-let activeAudioEl: HTMLAudioElement | null = null;
+interface AndroidTtsBridge {
+  speak: (text: string, rate: number, pitch: number) => void;
+  stop: () => void;
+  isAvailable?: () => boolean;
+}
+
+declare global {
+  interface Window {
+    AndroidTTS?: AndroidTtsBridge;
+    __aptechkaTtsDone?: () => void;
+  }
+}
+
+// Valid 44-byte silent PCM WAV used to bless the persistent HTMLAudioElement on first user tap
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+// Persistent playback handles & shared AudioContext (unlocked synchronously on user gesture)
+let sharedAudioEl: HTMLAudioElement | null = null;
+let audioElUnlocked = false;
 let activeAudioUrl: string | null = null;
 let activeBufferSource: AudioBufferSourceNode | null = null;
 let sharedAudioCtx: AudioContext | null = null;
@@ -188,9 +206,19 @@ let activeSafetyTimer: number | null = null;
 let activeOnEndCallback: (() => void) | null = null;
 let playbackGeneration = 0;
 
-// Client-side decoded/raw TTS cache (stores Uint8Array WAV bytes so repeat clicks are instant!)
+// Client-side raw TTS cache (stores ArrayBuffer WAV bytes so repeat clicks are instant!)
 const clientTtsAudioCache = new Map<string, { bytes: ArrayBuffer; mimeType: string }>();
 const MAX_CLIENT_CACHE = 40;
+
+function getPersistentAudioElement(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!sharedAudioEl) {
+    sharedAudioEl = new Audio();
+    sharedAudioEl.preload = 'auto';
+    sharedAudioEl.setAttribute('playsinline', 'true');
+  }
+  return sharedAudioEl;
+}
 
 function ensureUnlockedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -212,6 +240,75 @@ function ensureUnlockedAudioContext(): AudioContext | null {
 }
 
 /**
+ * Synchronously unlocks both Web AudioContext and the persistent HTMLAudioElement
+ * inside a user tap/click gesture so async TTS replies play reliably on Android Chrome,
+ * iOS Safari, and Android WebView.
+ */
+export function unlockAudioOnGesture(): void {
+  if (typeof window === 'undefined') return;
+
+  const ctx = ensureUnlockedAudioContext();
+  if (ctx) {
+    try {
+      const silentBuf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock errors
+    }
+  }
+
+  if (!audioElUnlocked) {
+    const audio = getPersistentAudioElement();
+    if (audio && audio.paused) {
+      try {
+        audio.muted = true;
+        audio.src = SILENT_WAV_DATA_URI;
+        const p = audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            audio.pause();
+            audio.currentTime = 0;
+            audio.muted = false;
+            audioElUnlocked = true;
+          }).catch(() => {
+            audio.muted = false;
+          });
+        } else {
+          audio.muted = false;
+          audioElUnlocked = true;
+        }
+      } catch {
+        audio.muted = false;
+      }
+    }
+  }
+}
+
+// Auto-unlock audio on the user's very first tap anywhere in the app
+if (typeof window !== 'undefined') {
+  const handleFirstGesture = () => {
+    unlockAudioOnGesture();
+  };
+  window.addEventListener('pointerdown', handleFirstGesture, { passive: true, capture: true });
+  window.addEventListener('touchstart', handleFirstGesture, { passive: true, capture: true });
+  window.addEventListener('click', handleFirstGesture, { passive: true, capture: true });
+}
+
+function sanitizeTextForSpeech(text: string): string {
+  return (text || '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/[*_`#]+/g, '')
+    .replace(/[•▪▫◦]/g, ', ')
+    .replace(/\n+/g, '. ')
+    .replace(/\s+/g, ' ')
+    .replace(/\.\s*\./g, '.')
+    .trim();
+}
+
+/**
  * Plays a distinct Web Audio API alarm melody and returns a stop() cleanup function.
  */
 export function playAlarmSound(soundId: AlarmSoundId, previewOnce = false): () => void {
@@ -219,6 +316,7 @@ export function playAlarmSound(soundId: AlarmSoundId, previewOnce = false): () =
     return () => {};
   }
 
+  unlockAudioOnGesture();
   const ctx = ensureUnlockedAudioContext();
   if (!ctx) return () => {};
 
@@ -322,16 +420,15 @@ export function stopSpeaking(): void {
     }
     activeBufferSource = null;
   }
-  if (activeAudioEl) {
+  if (sharedAudioEl) {
     try {
-      activeAudioEl.onended = null;
-      activeAudioEl.onerror = null;
-      activeAudioEl.pause();
-      activeAudioEl.currentTime = 0;
+      sharedAudioEl.onended = null;
+      sharedAudioEl.onerror = null;
+      sharedAudioEl.pause();
+      sharedAudioEl.currentTime = 0;
     } catch {
       // ignore
     }
-    activeAudioEl = null;
   }
   if (activeAudioUrl) {
     try {
@@ -341,11 +438,21 @@ export function stopSpeaking(): void {
     }
     activeAudioUrl = null;
   }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (typeof window !== 'undefined') {
+    window.__aptechkaTtsDone = undefined;
     try {
-      window.speechSynthesis.cancel();
+      window.AndroidTTS?.stop?.();
     } catch {
       // ignore
+    }
+    if ('speechSynthesis' in window) {
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
     }
   }
   const cb = activeOnEndCallback;
@@ -415,34 +522,84 @@ export interface SpeakOptions {
 }
 
 /**
- * Fallback playback via device's built-in SpeechSynthesis engine (works 100% offline).
- * Handles Chrome's cancel/pause bug and always fires onEnd cleanly via a safety timer.
+ * Fallback playback via native Android TTS bridge (inside Capacitor APK) or
+ * device's built-in SpeechSynthesis engine (works 100% offline).
  */
 export async function speakRussianDevice(text: string, options: SpeakOptions = {}): Promise<void> {
+  const cleanText = sanitizeTextForSpeech(text);
   const gen = ++playbackGeneration;
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  if (typeof window === 'undefined' || !cleanText) {
     options.onEnd?.();
     return;
   }
 
-  await waitForVoices(350);
+  const preset = getVoicePresetMeta(options.voicePreset);
+  const baseRate = options.speechRate ?? 0.95;
+  const computedRate = Math.min(1.4, Math.max(0.7, baseRate * preset.fallbackRateMul));
+  const computedPitch = preset.fallbackPitch;
+
+  // 1. Native Android APK TextToSpeech bridge (always works audibly in Android WebView!)
+  if (window.AndroidTTS && typeof window.AndroidTTS.speak === 'function') {
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (activeSafetyTimer !== null) {
+          window.clearTimeout(activeSafetyTimer);
+          activeSafetyTimer = null;
+        }
+        if (window.__aptechkaTtsDone === finish) {
+          window.__aptechkaTtsDone = undefined;
+        }
+        activeOnEndCallback = null;
+        options.onEnd?.();
+        resolve();
+      };
+
+      activeOnEndCallback = () => {
+        finished = true;
+        resolve();
+      };
+      window.__aptechkaTtsDone = finish;
+
+      const estimatedMs = Math.max(3500, Math.min(35_000, cleanText.length * 120));
+      activeSafetyTimer = window.setTimeout(finish, estimatedMs);
+
+      try {
+        options.onStart?.();
+        window.AndroidTTS!.speak(cleanText.slice(0, 750), computedRate, computedPitch);
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  // 2. Standard browser SpeechSynthesis (Android Chrome, iOS Safari, Desktop)
+  if (!('speechSynthesis' in window)) {
+    options.onEnd?.();
+    return;
+  }
+
+  await waitForVoices(300);
   if (gen !== playbackGeneration) return;
 
   return new Promise((resolve) => {
     try {
-      window.speechSynthesis.cancel();
+      const wasBusy = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+      if (wasBusy) {
+        window.speechSynthesis.cancel();
+      }
       try {
         window.speechSynthesis.resume();
       } catch {
         // ignore
       }
 
-      const preset = getVoicePresetMeta(options.voicePreset);
-      const utterance = new SpeechSynthesisUtterance(text);
+      const utterance = new SpeechSynthesisUtterance(cleanText);
       utterance.lang = 'ru-RU';
-      const baseRate = options.speechRate ?? 0.95;
-      utterance.rate = Math.min(1.4, Math.max(0.7, baseRate * preset.fallbackRateMul));
-      utterance.pitch = preset.fallbackPitch;
+      utterance.rate = computedRate;
+      utterance.pitch = computedPitch;
 
       const ruVoice = pickBestRussianDeviceVoice(preset.gender);
       if (ruVoice) utterance.voice = ruVoice;
@@ -472,22 +629,29 @@ export async function speakRussianDevice(text: string, options: SpeakOptions = {
       utterance.onend = finish;
       utterance.onerror = finish;
 
-      // Safety timer: some browsers (especially headless / Linux Chromium without TTS daemon)
-      // never fire onstart/onend for SpeechSynthesisUtterance — guarantee clean recovery!
-      const estimatedMs = Math.max(3000, Math.min(24_000, text.length * 110));
+      // Safety timer guarantees clean UI recovery on headless/silent environments
+      const estimatedMs = Math.max(3000, Math.min(28_000, cleanText.length * 115));
       activeSafetyTimer = window.setTimeout(finish, estimatedMs);
 
-      // Small delay after cancel() avoids Chrome's well-known silent-drop race condition
-      window.setTimeout(() => {
+      const triggerSpeak = () => {
         if (gen !== playbackGeneration || finished) return;
         try {
           options.onStart?.();
           window.speechSynthesis.speak(utterance);
-          window.speechSynthesis.resume();
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
         } catch {
           finish();
         }
-      }, 45);
+      };
+
+      // Only delay briefly if we just cancelled an active utterance (avoids breaking mobile gesture token when idle!)
+      if (wasBusy) {
+        window.setTimeout(triggerSpeak, 40);
+      } else {
+        triggerSpeak();
+      }
     } catch {
       options.onEnd?.();
       resolve();
@@ -501,14 +665,92 @@ async function playAudioBufferOrElement(
   gen: number,
   options: SpeakOptions,
 ): Promise<boolean> {
-  // 1. Prefer Web Audio API on the synchronously unlocked AudioContext (bypasses async autoplay blocks!)
+  // 1. Prefer the persistent gesture-unlocked HTMLAudioElement FIRST (most reliable on Android Chrome, iOS Safari & Android WebView!)
+  const audio = getPersistentAudioElement();
+  if (audio && gen === playbackGeneration) {
+    const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+    const blobUrl = URL.createObjectURL(blob);
+    if (activeAudioUrl) {
+      try {
+        URL.revokeObjectURL(activeAudioUrl);
+      } catch {
+        // ignore
+      }
+    }
+    activeAudioUrl = blobUrl;
+
+    const playedViaAudio = await new Promise<boolean>((resolve) => {
+      let finished = false;
+      const cleanup = (ok: boolean) => {
+        if (finished) return;
+        finished = true;
+        if (activeSafetyTimer !== null) {
+          window.clearTimeout(activeSafetyTimer);
+          activeSafetyTimer = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
+        if (activeAudioUrl === blobUrl) {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {
+            // ignore
+          }
+          activeAudioUrl = null;
+        }
+        activeOnEndCallback = null;
+        if (ok) options.onEnd?.();
+        resolve(ok);
+      };
+
+      activeOnEndCallback = () => {
+        finished = true;
+        resolve(true);
+      };
+
+      audio.onended = () => cleanup(true);
+      audio.onerror = () => cleanup(false);
+
+      activeSafetyTimer = window.setTimeout(() => cleanup(true), 35_000);
+
+      try {
+        audio.pause();
+        audio.muted = false;
+        audio.volume = 1;
+        audio.src = blobUrl;
+        audio.load();
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              if (gen !== playbackGeneration) {
+                cleanup(true);
+                return;
+              }
+              audioElUnlocked = true;
+              options.onStart?.();
+            })
+            .catch(() => {
+              cleanup(false);
+            });
+        } else {
+          options.onStart?.();
+        }
+      } catch {
+        cleanup(false);
+      }
+    });
+
+    if (playedViaAudio || gen !== playbackGeneration) return true;
+  }
+
+  // 2. Fallback: Web Audio API on the unlocked AudioContext
   const ctx = ensureUnlockedAudioContext();
-  if (ctx) {
+  if (ctx && gen === playbackGeneration) {
     try {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-      // Clone buffer because decodeAudioData detaches the passed ArrayBuffer
       const cloned = bytes.slice(0);
       const audioBuffer = await ctx.decodeAudioData(cloned);
       if (gen !== playbackGeneration) return true;
@@ -546,69 +788,19 @@ async function playAudioBufferOrElement(
         source.start(0);
       });
     } catch {
-      // Fall through to HTMLAudioElement
+      return false;
     }
   }
 
-  // 2. Fallback: HTMLAudioElement
-  if (gen !== playbackGeneration) return true;
-  const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
-  const blobUrl = URL.createObjectURL(blob);
-  activeAudioUrl = blobUrl;
-
-  return new Promise<boolean>((resolve) => {
-    const audio = new Audio(blobUrl);
-    activeAudioEl = audio;
-    let finished = false;
-
-    const cleanup = (ok: boolean) => {
-      if (finished) return;
-      finished = true;
-      if (activeSafetyTimer !== null) {
-        window.clearTimeout(activeSafetyTimer);
-        activeSafetyTimer = null;
-      }
-      if (activeAudioEl === audio) activeAudioEl = null;
-      if (activeAudioUrl === blobUrl) {
-        URL.revokeObjectURL(blobUrl);
-        activeAudioUrl = null;
-      }
-      activeOnEndCallback = null;
-      if (ok) options.onEnd?.();
-      resolve(ok);
-    };
-
-    activeOnEndCallback = () => {
-      finished = true;
-      resolve(true);
-    };
-
-    audio.onended = () => cleanup(true);
-    audio.onerror = () => cleanup(false);
-
-    activeSafetyTimer = window.setTimeout(() => cleanup(true), 25_000);
-
-    audio
-      .play()
-      .then(() => {
-        if (gen !== playbackGeneration) {
-          cleanup(true);
-          return;
-        }
-        options.onStart?.();
-      })
-      .catch(() => {
-        cleanup(false);
-      });
-  });
+  return false;
 }
 
 /**
- * Natural Russian speech synthesis via server TTS with instant AudioContext playback,
- * fast timeout (5.5s), and seamless fallback to offline device SpeechSynthesis.
+ * Natural Russian speech synthesis via server TTS with gesture-unlocked mobile playback,
+ * generous mobile network timeout (14s), and seamless fallback to native Android TTS / device speech.
  */
 export async function speakRussian(text: string, options: SpeakOptions = {}): Promise<void> {
-  const cleanText = text.trim();
+  const cleanText = sanitizeTextForSpeech(text);
   if (!cleanText) {
     options.onEnd?.();
     return;
@@ -617,8 +809,8 @@ export async function speakRussian(text: string, options: SpeakOptions = {}): Pr
   stopSpeaking();
   const gen = ++playbackGeneration;
 
-  // Synchronously unlock AudioContext inside the user's click gesture BEFORE any await!
-  ensureUnlockedAudioContext();
+  // Synchronously unlock both AudioContext & persistent <audio> inside the click/tap gesture!
+  unlockAudioOnGesture();
 
   const engine = options.engine || 'ai_natural';
   const preset = options.voicePreset || 'kore_warm';
@@ -635,7 +827,7 @@ export async function speakRussian(text: string, options: SpeakOptions = {}): Pr
   if (!audioData) {
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 5500);
+      const timeout = window.setTimeout(() => controller.abort(), 14_000);
       const res = await fetch(resolveApiUrl('/api/ai/tts', options.apiBaseUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -650,7 +842,8 @@ export async function speakRussian(text: string, options: SpeakOptions = {}): Pr
 
       if (gen !== playbackGeneration) return;
 
-      if (res.ok) {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
         if (data.audioBase64) {
           const bytes = base64ToArrayBuffer(data.audioBase64);
@@ -663,7 +856,7 @@ export async function speakRussian(text: string, options: SpeakOptions = {}): Pr
         }
       }
     } catch {
-      // Timed out or offline -> seamless device fallback below
+      // Timed out or offline -> seamless native Android TTS / device fallback below
     }
   }
 
@@ -836,6 +1029,7 @@ export function startRussianVoiceInput(
   options: VoiceInputOptions = {},
 ): (() => void) | null {
   if (typeof window === 'undefined') return null;
+  unlockAudioOnGesture();
   const w = window as unknown as {
     SpeechRecognition?: new () => SpeechRecognitionLike;
     webkitSpeechRecognition?: new () => SpeechRecognitionLike;

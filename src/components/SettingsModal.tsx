@@ -32,7 +32,7 @@ import type {
   VoicePresetId,
 } from '../types/models';
 import { parseImportedDatabaseJson } from '../data/localDb';
-import { speakRussian, stopSpeaking, VOICE_PRESETS } from '../utils/voiceUtils';
+import { speakRussian, stopSpeaking, unlockAudioOnGesture, VOICE_PRESETS } from '../utils/voiceUtils';
 import { ThemeStylePreviewArt } from './ThemeStylePreviewArt';
 import {
   ACCESS_LEVEL_LABELS,
@@ -328,6 +328,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleTestVoice = (presetId?: VoicePresetId) => {
+    unlockAudioOnGesture();
     const chosen = presetId || settings.voice_preset || 'kore_warm';
     if (voiceTestState?.id === chosen) {
       stopSpeaking();

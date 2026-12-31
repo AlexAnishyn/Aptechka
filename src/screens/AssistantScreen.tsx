@@ -23,6 +23,7 @@ import {
   speakRussian,
   startRussianVoiceInput,
   stopSpeaking,
+  unlockAudioOnGesture,
 } from '../utils/voiceUtils';
 
 interface AssistantScreenProps {
@@ -51,6 +52,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const [emergencyReasons, setEmergencyReasons] = useState<string[]>([]);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [listeningChat, setListeningChat] = useState(false);
+  const stopVoiceRef = React.useRef<(() => void) | null>(null);
 
   const speechOk = isSpeechRecognitionSupported();
   const extraVocab = useMemo(() => db.medications.map((m) => m.name), [db.medications]);
@@ -58,6 +60,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   const handleSend = async (customText?: string) => {
     const text = (customText ?? input).trim();
     if (!text || sending) return;
+    unlockAudioOnGesture();
 
     const flags = detectRedFlags(text);
     if (flags.isEmergency) {
@@ -77,7 +80,6 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
           voicePreset: db.settings.voice_preset,
           speechRate: db.settings.speech_rate,
           apiBaseUrl: db.settings.api_base_url,
-          demoMode: db.settings.demo_mode,
         }).catch(() => {});
       }
     } catch (err) {
@@ -88,17 +90,27 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
   };
 
   const handleVoiceQuestion = () => {
-    if (listeningChat) return;
+    unlockAudioOnGesture();
+    if (listeningChat) {
+      stopVoiceRef.current?.();
+      stopVoiceRef.current = null;
+      setListeningChat(false);
+      return;
+    }
     setListeningChat(true);
     const stop = startRussianVoiceInput(
       (transcript) => setInput(transcript),
-      () => setListeningChat(false),
+      () => {
+        setListeningChat(false);
+        stopVoiceRef.current = null;
+      },
       {
         extraVocab,
         apiBaseUrl: db.settings.api_base_url,
-        demoMode: db.settings.demo_mode,
+        onInterim: (partial) => setInput(partial),
       },
     );
+    stopVoiceRef.current = stop;
     if (!stop) setListeningChat(false);
   };
 
@@ -173,7 +185,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
       <div className="app-card bg-[var(--bg-surface)] border-[var(--border-soft)] p-5 sm:p-6">
         <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">Помощник</h1>
         <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-          Работает даже без интернета: учитывает ваш профиль, активные курсы, аптечку и базу совместимости.
+          Отвечает на любые вопросы — и остаётся вашим экспертом по здоровью, лекарствам и расписанию.
         </p>
       </div>
 
@@ -330,7 +342,7 @@ export const AssistantScreen: React.FC<AssistantScreenProps> = ({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Спросите про лекарства, еду или симптомы..."
+              placeholder="Задайте любой вопрос — про лекарства, здоровье или на любую тему..."
               className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-soft)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
             />
             <button

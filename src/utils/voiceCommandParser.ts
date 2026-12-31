@@ -14,6 +14,7 @@ export type VoiceNavTarget =
 export type VoiceCommandIntent =
   | { kind: 'take_period'; period: DayPeriod; label: string }
   | { kind: 'take_medication'; doseKey: string; medicationName: string }
+  | { kind: 'snooze_medication'; doseKey: string; medicationName: string }
   | { kind: 'log_vital'; vital: ParsedVoiceVitals }
   | { kind: 'query_schedule'; period?: DayPeriod }
   | { kind: 'query_stock'; medicationQuery?: string }
@@ -47,15 +48,38 @@ const GENERIC_STOCK_WORDS = new Set([
   'лекарство',
   'таблеток',
   'таблетки',
+  'таблетка',
   'препаратов',
   'препараты',
+  'препарат',
   'в',
   'аптечке',
   'аптеке',
   'дома',
   'у',
   'меня',
+  'мне',
+  'нам',
   'всего',
+  'еще',
+  'принять',
+  'принято',
+  'принят',
+  'принимать',
+  'выпить',
+  'пить',
+  'сегодня',
+  'завтра',
+  'утром',
+  'днем',
+  'вечером',
+  'ночью',
+  'приемов',
+  'приема',
+  'прием',
+  'доз',
+  'дозы',
+  'штук',
 ]);
 
 function extractStockMedicationQuery(low: string): string | undefined {
@@ -129,37 +153,77 @@ export function parseTodayVoiceCommand(
     }
   }
 
-  // 3. Stock / pharmacy queries BEFORE schedule queries so "Сколько осталось лекарств?" routes cleanly to stock
-  if (/(сколько осталось|заканчива|запас|остаток|купить в аптеке|что докупить|просроч)/.test(low)) {
-    return { kind: 'query_stock', medicationQuery: extractStockMedicationQuery(low) };
-  }
-
-  // 4. Schedule queries ("Что пить утром?", "Что выпить вечером?", "Какие лекарства сегодня?", "Что осталось выпить?")
-  const isQuestionAboutSchedule =
-    /(что|какие|какой|когда|покажи|скажи|напомни|осталось|нужно|надо|расписание|график|ближайш|следующ)/.test(
-      low,
-    ) &&
-    /(пить|выпить|принимать|принять|лекарств|таблетк|прием|утром|с утра|днем|в обед|вечером|на ночь|перед сном|сегодня|сейчас|дальше|расписание|график)/.test(
-      low,
-    );
-
   const periodHit = detectPeriod(low);
   const hasTakeVerb = /(выпил|принял|съел|отметь|отметить|выпила|приняла|съела|выпито|принято|капнул|закапал|пшикнул|готово)/.test(
     low,
   );
+  const hasSnoozeVerb = /(отлож|перенес|напомни позже|попозже|через\s+\d+\s+мин)/.test(low);
+
+  // 3. Remaining-intake schedule queries MUST run BEFORE stock queries!
+  //    e.g. "сколько осталось принять", "сколько осталось выпить", "сколько таблеток осталось пить сегодня"
+  const isRemainingIntakeQuery =
+    /(осталось|остается|остался|остались)/.test(low) &&
+    /(принять|выпить|пить|принимать|выпивать|прием|приема|приемов|на сегодня|сегодня|утром|днем|вечером|ночью|на вечер|на ночь|на утро)/.test(
+      low,
+    ) &&
+    !/аптечк|аптек|упаковк|пачк|флакон|запас|докупить/.test(low);
+
+  if (isRemainingIntakeQuery) {
+    return { kind: 'query_schedule', period: periodHit?.period };
+  }
+
+  // 4. Stock / pharmacy queries ("Сколько осталось лекарств?", "Сколько осталось Амлодипина?", "Что заканчивается?")
+  if (/(сколько осталось|заканчива|запас|остаток|купить в аптеке|что докупить|просроч)/.test(low)) {
+    return { kind: 'query_stock', medicationQuery: extractStockMedicationQuery(low) };
+  }
+
+  // 5. General schedule queries ("Что пить вечером?", "Какие лекарства сегодня?", "Ближайший приём")
+  //    Do NOT hijack symptom questions like "что выпить от головной боли" — let AI answer those!
+  const looksLikeSymptomQuestion = /(от\s+[а-я]+|при\s+[а-я]+|болит|температур|давлен|голов|изжог|кашл|простуд|можно\s+ли)/.test(
+    low,
+  );
+  const hasScheduleAnchor =
+    Boolean(periodHit) ||
+    /(сегодня|сейчас|дальше|расписан|график|ближайш|следующ|по\s+графику|по\s+расписанию)/.test(low);
+  const isQuestionAboutSchedule =
+    !looksLikeSymptomQuestion &&
+    !hasTakeVerb &&
+    !hasSnoozeVerb &&
+    hasScheduleAnchor &&
+    /(что|какие|какой|сколько|когда|покажи|скажи|напомни|осталось|нужно|надо|расписан|график|ближайш|следующ)/.test(
+      low,
+    ) &&
+    /(пить|выпить|принимать|принять|лекарств|таблетк|прием|утром|с утра|днем|в обед|вечером|на ночь|перед сном|сегодня|сейчас|дальше|расписан|график)/.test(
+      low,
+    );
+
   const isShortPeriodQuery =
-    Boolean(periodHit) && !hasTakeVerb && low.split(' ').length <= 5;
+    Boolean(periodHit) && !hasTakeVerb && !hasSnoozeVerb && !looksLikeSymptomQuestion && low.split(' ').length <= 5;
 
   if (isQuestionAboutSchedule || isShortPeriodQuery) {
     return { kind: 'query_schedule', period: periodHit?.period };
   }
 
-  // 5. Mark whole period taken ("Выпил утренние", "Принял все вечерние таблетки", "Отметь дневные")
+  // 6. Snooze a specific medication ("Отложи Кардиомагнил", "Перенеси Аторвастатин на 15 минут")
+  if (hasSnoozeVerb) {
+    const pending = schedule.filter((d) => d.status !== 'taken');
+    for (const dose of pending) {
+      if (matchesMedicationName(low, dose.medication.name, dose.medication.inn)) {
+        return {
+          kind: 'snooze_medication',
+          doseKey: dose.key,
+          medicationName: dose.medication.name,
+        };
+      }
+    }
+  }
+
+  // 7. Mark whole period taken ("Выпил утренние", "Принял все вечерние таблетки", "Отметь дневные")
   if (hasTakeVerb && periodHit) {
     return { kind: 'take_period', period: periodHit.period, label: periodHit.label };
   }
 
-  // 6. Mark a specific medication from today's schedule (including natural remedies)
+  // 8. Mark a specific medication from today's schedule (including natural remedies)
   if (hasTakeVerb || low.length >= 3) {
     const sorted = [...schedule].sort((a, b) =>
       a.status === 'taken' && b.status !== 'taken' ? 1 : a.status !== 'taken' && b.status === 'taken' ? -1 : 0,
@@ -177,8 +241,8 @@ export function parseTodayVoiceCommand(
     }
   }
 
-  // 7. Universal fallback: treat any meaningful Russian question/request as an assistant inquiry!
-  if (low.length >= 3) {
+  // 9. Universal fallback: treat any meaningful Russian question/request as an intelligent voice assistant inquiry!
+  if (low.length >= 2) {
     return { kind: 'ask_assistant', question: trimmed };
   }
 
